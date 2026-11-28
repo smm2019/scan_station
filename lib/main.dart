@@ -32,6 +32,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart'; /
 import 'package:flutter_tts/flutter_tts.dart'; // ⑭系统TTS
 import 'pick_route.dart'; // ㉖v217 地面排取货路线（独立库文件=可 dart run 脱 App 单测）
 import 'ledger_reject_class.dart'; // ㉖v287 拒回分类纯函数（独立库=单测锁安全线：真冲突绝不自动对齐）
+import 'ledger_push_sched.dart'; // ㉖v295 推送调度判定纯函数（独立库=单测锁：抢占/单飞/补推三规则）
 
 part 'main.g.dart';
 part 'web_service.dart'; // WiFi网页门户：批次列表/任意批次下载/基准CSV上传
@@ -3566,7 +3567,11 @@ class _MainPageState extends State<MainPage>
   }
 
   ///账本同步防抖（已升级为全局助手，支持发料/出库远程触发）
-  void _scheduleLedgerSync() => scheduleLedgerPush(seconds: 30);
+  /// ㉖v295 保存后即时增量推（30秒→1秒）：主采集保存路径原30秒防抖=服务器读账本裁决的
+  /// 事实黑洞（11-28 E-09-29 撞格案回放：297保存后账本30秒才到，301分格见空格→撞格→橙条→NB04残留；
+  /// v291流水证据层自身也有15秒盲区，本刀把账本盲区压到≈1秒正好补上）。增量载荷实测3行=7ms，
+  /// 走既有调度器（单飞+pending+重试），15秒防抖/5分钟全量/三处强推/延迟复核一律不动。
+  void _scheduleLedgerSync() => scheduleLedgerPush(seconds: 1);
   //【优化一：数字转编码 5→NB02-CK-05】
   Future<void> onStationTap(int stationNum) async {
     final batch = await _getCurrentBatch();

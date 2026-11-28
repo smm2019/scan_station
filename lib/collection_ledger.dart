@@ -1209,6 +1209,7 @@ bool get ledgerPushPending => _ledgerPushPending;
 // 若重试也打戳会把卡死洗成健康误降噪。
 final List<String> _lpTrace = [];
 bool _lpInflight = false; // 账本 sync 在途标志（单线程安全；守门犬不叠加在途请求）
+bool _lpAgain = false; // ㉖v295 在途期间收到新推送请求→收尾补推一轮（连扫不丢行、不无限循环）
 bool _autoAlignBusy = false; // ㉖v287 旧缓存自动对齐防重入：并发推送轮次不叠加 force 拉取
 void _lpMark(String m) {
   final dt = DateTime.now();
@@ -1252,11 +1253,22 @@ void scheduleLedgerPush({int seconds = 15}) {
   AuthApi.kDiagPulse["pending"] =
       true; // ㉖v199d 登记即写袋：流水通道搭车时服务器立刻见"有积压"，判死计时有锚点
   // ㉖⑰ 节流不重置：原实现每次登记重置定时器，连续扫码账本永远推不出去（网页"查不到新料"根因）
-  if (_pushLedgerTimer?.isActive == true) return;
+  // ㉖v295 例外：1秒即时档（保存后首推）遇既有长防抖定时器(>2s)在队 → 取消改排1秒，
+  // 否则保存即推被旧30秒/15秒定时器压住=白改；长档遇1秒定时器在队仍不重置（连扫合并语义保留）
+  if (_pushLedgerTimer?.isActive == true) {
+    if (pushShouldPreempt(_pushLedgerWait, seconds)) {
+      _pushLedgerTimer?.cancel();
+    } else {
+      return;
+    }
+  }
   _lpMark("排期${seconds}s"); // ㉖v281 新登记排期=调度器活着（打戳规则见 _lpMark 头注释）
   AuthApi.kDiagPulse["pushSeqAt"] = DateTime.now().millisecondsSinceEpoch;
+  _pushLedgerWait = seconds; // ㉖v295 记录本定时器档位，供即时档抢占判定
   _pushLedgerTimer = Timer(Duration(seconds: seconds), ledgerPushNow);
 }
+
+int? _pushLedgerWait; // ㉖v295 当前在队定时器的档位秒数（null=无）
 
 void _ledgerPushRetry() {
   _pushLedgerTimer?.cancel();
@@ -1306,6 +1318,15 @@ Future<void> diagPulseNow() async {
 }
 
 Future<Map> ledgerPushNow() async {
+  // ㉖v295 在途单飞：保存即推(1s)与既有定时器/强推可能同刻触发，裸并发会在await处交错、
+  // 旧载荷先写基线→漏推一行等5分钟全量才收敛。在途时只置pending直接返回，
+  // 由在途那次收尾时见pending补推一轮（见成功段），不新增并发路径。
+  if (pushInflightBlocks(_lpInflight)) {
+    _ledgerPushPending = true;
+    _lpAgain = true; // ㉖v295 在途期间的新请求标记（不能用pending判：排期时它本就真，会每轮无限补推）
+    return {"ok": true, "msg": "在途合并：本轮推送完成后自动补推"};
+  }
+  _lpInflight = true;
   try {
     // ㉖v69 世代闸：本机世代与服务器不符（服务器账本被整表替换过）→ 先拉取对齐（拉取侧清旧缓存）再重试推送
     final sp0 = await SharedPreferences.getInstance();
@@ -1314,6 +1335,7 @@ Future<Map> ledgerPushNow() async {
       final pr = await ledgerPullMerge(force: true);
       if (pr["ok"] == true && (sp0.getString(_kLedgerEpoch) ?? "") == ep0) {
         _ledgerEpochSeen = ep0;
+        _lpInflight = false; // ㉖v295 递归重入前复位，否则入口守卫把自家递归判成"在途"直接返回
         return ledgerPushNow();
       }
       _ledgerPushRetry();
@@ -1421,14 +1443,12 @@ Future<Map> ledgerPushNow() async {
       _lpMark("空载跳过(${_fullL ? "全量" : "增量"})"); // ㉖v281 增量下"无变更"变常见，留痕防误读为卡死
       return {"ok": true, "msg": "无变更"};
     }
-    // ㉖v281 真实发起=最强推进证据：打推进戳+在途标记+留痕（守门犬据此不叠加请求）
-    _lpInflight = true;
+    // ㉖v281 真实发起=最强推进证据：打推进戳+留痕（在途标志v295起由入口设置/finally复位，全函数覆盖）
     AuthApi.kDiagPulse["pushSeqAt"] = DateTime.now().millisecondsSinceEpoch;
     _lpMark("发起sync(全量=${_fullL ? "Y" : "N"} ${items.length}行/${del.length}删)");
     final r = await AuthApi.ledgerSync(items,
         del: del,
         epoch: sp0.getString(_kLedgerEpoch) ?? ""); // ㉖v69 带世代：服务器据此拦旧缓存
-    _lpInflight = false;
     {
       final _e = "${r["ok"] == true ? "" : " " + (r["msg"] ?? r["code"] ?? "?")}";
       _lpMark("sync回(ok=${r["ok"] == true ? "Y" : "N"}${_e.length > 25 ? _e.substring(0, 25) : _e})"); // ㉖v281 v281自纠：旧链式substring对短/非串消息有越界崩溃风险
@@ -1575,6 +1595,14 @@ Future<Map> ledgerPushNow() async {
     AuthApi.kDiagPulse["lastErrAt"] = DateTime.now().millisecondsSinceEpoch;
     _ledgerPushRetry(); // ㉖⑰ 异常同样自动重试，防断网期间账本滞留本机
     return {"ok": false, "msg": "$e"};
+  } finally {
+    _lpInflight = false; // ㉖v295 全函数复位（含早退/异常路径），守门犬与并发守卫共用
+    // ㉖v295 在途期间又有保存（pending被并发调用置真）→ 收尾补推一轮，1秒档语义不丢；
+    // 失败路径已排30秒重试，此处不叠推（_diagRetryN>0=本轮失败）
+    if (pushShouldFollowUp(_lpAgain, _diagRetryN)) {
+      _lpAgain = false;
+      scheduleLedgerPush(seconds: 1);
+    }
   }
 }
 
