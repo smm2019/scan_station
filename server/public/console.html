@@ -169,7 +169,7 @@ window._nrowTpl=()=>'<div class="row nrow" style="gap:6px;margin:4px 0;position:
 function nrowHint(inp){const row=inp.closest('.nrow'),h=row.querySelector('.nhint');if(!h)return;const pn=(row.querySelector('.npn').value||'').trim().toUpperCase(),q=Number(inp.value)||0,d=(window._dictCache||[]).find(x=>x.pn===pn),per=d&&Number(d.perBoxQty)||0,boxes=d&&Number(d.boxes)||0;
  _pvSchedule(); // ㉖v175 行变化即防抖问预占（预览回来后覆盖均值提示为绿色实发）
  if(!pn){h.textContent='';return}
- _nrowInfo(row,pn); // ㉖v290 货在哪+上次领料（对齐PDA建单行）：与框数无关，零件号一有就显示
+ _niSchedule(row,pn); // ㉖v294 防抖300ms：旧版每键直发req/last（输10位零件号=10次请求）卡顿源之一
  if(!q)return;
  const _di=(row.dataset&&row.dataset.info)||''; // ㉖v291修CI：防御读（vm旧mock无dataset不崩；真实DOM恒有）
  if(per>0){let s='≈'+(Math.round(q*per*10)/10)+'件（'+q+'框×'+per+'件/框）'+(boxes?' · 在架'+boxes+'框':'');if(boxes&&q>boxes)s+=' <b style="color:var(--warn)">⚠超在架框数</b>';h.innerHTML=_di+s}
@@ -180,6 +180,9 @@ function nrowHint(inp){const row=inp.closest('.nrow'),h=row.querySelector('.nhin
 // 一楼来料区单独橙字提示"待转入"；上次领料走 /api/req/last 同源端点（发料日口径，全厂可见非仅本人单）。
 // 缓存按零件号去重防连输重复请求；结果写 row.dataset.info，nrowHint 拼接时始终带上（预占预览覆盖也不丢）。
 window._nInfoCache={};
+// ㉖v294 防抖调度：输入停顿300ms才查货位/上次领料（旧版每键直发，输10位=10请求）；
+// 同pn已查过直接跳过；行级定时器互不干扰
+function _niSchedule(row,pn){ if(row._niT)clearTimeout(row._niT); row._niT=setTimeout(()=>_nrowInfo(row,pn),300); }
 async function _nrowInfo(row,pn){
  if(!row||!row.dataset)return; // ㉖v291修CI：防御（vm旧mock无dataset直接跳过，不崩不写）
  if(row.dataset.infoPn===pn)return; row.dataset.infoPn=pn; row.dataset.info='';
@@ -203,7 +206,7 @@ async function _nrowInfo(row,pn){
 // 填框数 → 服务器按发料同一 FIFO 贪心回"将发哪几筐/实数合计"，混框零件防 perBoxQty 均值幻数。
 // 边界：只读预计不锁框；预览框数≠当前框数（改框数后旧预览未回）不采信；请求失败静默=保持均值提示，绝不阻塞提交。
 let _pvT=null,_pvSeq=0;window._pvMap=window._pvMap||{};
-function _pvSchedule(){if(_pvT)clearTimeout(_pvT);_pvT=setTimeout(_pvRun,600)}
+function _pvSchedule(){if(_pvT)clearTimeout(_pvT);_pvT=setTimeout(_pvRun,300)} // ㉖v294 600→300ms：绿色实发提示更跟手（服务端preview实测3ms，防抖只为合并连键）
 async function _pvRun(){
  const rows=[...document.querySelectorAll('.nrow')].map(r=>{const pn=(r.querySelector('.npn').value||'').trim().toUpperCase(),q=Number(r.querySelector('.nqty').value)||0;return pn&&q>0?pn+':'+q:null}).filter(Boolean);
  if(!rows.length){window._pvMap={};_pvPaint();return}
