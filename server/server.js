@@ -3680,6 +3680,30 @@ function notify(toUserId, type, text, reqId, opts) {
 // ㉖v291 消息推送中心转发：通知落库后异步转发到局域网 push_server.js（SSE 扇出给网页/PDA）。
 // 失败一律静默吞掉+限频留痕（推送是增强通道，绝不能因它挂业务/刷屏）；开关 pushOn=0 或 pushUrl 空=直接跳过。
 let _pushFailLogAt = 0;
+// ㉖v298 推送中心健康快照：转发成败回流 + /health 主动探测（sysstatus 距上次快照>30秒才补探测，灯不空转）
+let _pushHb = { at: 0, ok: false, err: '', clients: -1 };
+function pushHubProbe() {
+  return new Promise((resolve) => {
+    try {
+      const base = String(P().pushUrl || '').replace(/\/+$/, '');
+      if (!P().pushOn || !base) return resolve(false);
+      const key = String(P().pushKey || '').trim();
+      const req = http.request(base + '/health' + (key ? '?key=' + encodeURIComponent(key) : ''), { method: 'GET', timeout: 2500 }, (res) => {
+        let j = '';
+        res.on('data', (d) => { if (j.length < 4000) j += d; });
+        res.on('end', () => {
+          const ok = res.statusCode === 200;
+          let clients = -1; try { const o = JSON.parse(j); clients = Number(o.clients); } catch (_) {}
+          _pushHb = { at: Date.now(), ok, err: ok ? '' : 'HTTP ' + res.statusCode, clients };
+          resolve(ok);
+        });
+      });
+      req.on('error', (e) => { _pushHb = { at: Date.now(), ok: false, err: String((e && e.message) || e).slice(0, 90), clients: -1 }; resolve(false); });
+      req.on('timeout', () => { try { req.destroy(); } catch (_) {} _pushHb = { at: Date.now(), ok: false, err: '探测超时', clients: -1 }; resolve(false); });
+      req.end();
+    } catch (_) { resolve(false); }
+  });
+}
 function pushHubForward(msg) {
   try {
     if (!P().pushOn) return;
@@ -3688,8 +3712,8 @@ function pushHubForward(msg) {
     const key = String(P().pushKey || '').trim();
     const u = base + '/ingest' + (key ? '?key=' + encodeURIComponent(key) : '');
     const body = JSON.stringify({ msg });
-    const req = http.request(u, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }, timeout: 2500 }, (res) => { res.resume(); });
-    req.on('error', (e) => { const t = Date.now(); if (t - _pushFailLogAt > 300000) { _pushFailLogAt = t; try { logErr('pushHub', { message: '推送中心转发失败（5分钟限频）：' + (e && e.message) }); } catch (_) {} } });
+    const req = http.request(u, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }, timeout: 2500 }, (res) => { res.resume(); if (res.statusCode >= 200 && res.statusCode < 300) { _pushHb = { at: Date.now(), ok: true, err: '', clients: _pushHb.clients }; } }); // ㉖v298 转发成功回流健康缓存（灯更实时）
+    req.on('error', (e) => { _pushHb = { at: Date.now(), ok: false, err: String((e && e.message) || e).slice(0, 90), clients: _pushHb.clients }; const t = Date.now(); if (t - _pushFailLogAt > 300000) { _pushFailLogAt = t; try { logErr('pushHub', { message: '推送中心转发失败（5分钟限频）：' + (e && e.message) }); } catch (_) {} } });
     req.on('timeout', () => { try { req.destroy(); } catch (_) {} });
     req.end(body);
   } catch (_) {}
@@ -8822,7 +8846,19 @@ return send(res, 200, {
         // ㉖v93d 灯语义=「能不能下发」而非「能不能登录」：登录通道正常但 mom-logistics 业务通道掉线
         // （10/24 复盘：登录成功却建不了任务/查不到容器）时，看门狗 wmasDownAt 在场 → 灯必须红，不能绿着骗人
         const wmDown = !!db.wmasDownAt;
-        return send(res, 200, { ok: true, cfgRev: db.cfgRev || 0, rcs: { cfg: rcsCfg, ok: rcsCfg && rcsAge >= 0 && rcsAge < 120, lastSec: rcsAge, host: rcsCfg ? String(db.rcsConfig.host || "") : "" }, wmas: { cfg: !!(db.wmasConfig && db.wmasConfig.host), host: !!(db.wmasConfig && db.wmasConfig.host) ? String(db.wmasConfig.host || '').replace(/^https?:\/\//, '') : '', ok: wmOk && !wmDown, login: wmOk, down: wmDown, lastSec: wmAge } }); // ㉖v224 cfgRev=网页 WMAS 凭证面板的乐观锁基线（cfgGuard 对不带 baseRev 直接放行=静默互盖，面板必须带）；v224b wmas.host=脱协议头主机名仅供面板带出，账号/密码仍不回显零泄露
+        // ㉖v298 推送中心状态灯：开+地址已配=探测（快照>30秒补探一次，2.5秒封顶），关=灰，未配地址=橙
+        let pushSt = { cfg: false, on: false, ok: false, url: '', err: '', lastSec: -1, clients: -1 };
+        try {
+          const pBase = String(P().pushUrl || '').replace(/\/+$/, '');
+          if (P().pushOn) {
+            pushSt.cfg = !!pBase; pushSt.on = true; pushSt.url = pBase.replace(/^https?:\/\//, '');
+            if (pBase && Date.now() - _pushHb.at > 30000) await pushHubProbe();
+            pushSt.ok = !!_pushHb.ok && !!pBase;
+            pushSt.err = _pushHb.err || ''; pushSt.clients = _pushHb.clients;
+            pushSt.lastSec = _pushHb.at ? Math.round((nowMs - _pushHb.at) / 1000) : -1;
+          }
+        } catch (_) {}
+        return send(res, 200, { ok: true, cfgRev: db.cfgRev || 0, rcs: { cfg: rcsCfg, ok: rcsCfg && rcsAge >= 0 && rcsAge < 120, lastSec: rcsAge, host: rcsCfg ? String(db.rcsConfig.host || "") : "" }, wmas: { cfg: !!(db.wmasConfig && db.wmasConfig.host), host: !!(db.wmasConfig && db.wmasConfig.host) ? String(db.wmasConfig.host || '').replace(/^https?:\/\//, '') : '', ok: wmOk && !wmDown, login: wmOk, down: wmDown, lastSec: wmAge }, push: pushSt }); // ㉖v224 cfgRev=网页 WMAS 凭证面板的乐观锁基线（cfgGuard 对不带 baseRev 直接放行=静默互盖，面板必须带）；v224b wmas.host=脱协议头主机名仅供面板带出，账号/密码仍不回显零泄露；㉖v298 push=推送中心健康（只下发状态与脱协议头地址，pushKey 零下发）
       }
       // ---- ㉖① 标签全局查重：采集入库/出库/AGV 前预检（任何批次命中即拦）----
       if (req.method === 'GET' && p === '/api/label/check') {
