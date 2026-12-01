@@ -1,7 +1,7 @@
 part of 'main.dart';
 
 // ===================== 领料单（物料员下单/签收 · 仓管接单/扫码发料） =====================
-// 状态机（服务端强制）：pending待接单 → accepted备料中 → ready已备齐 → done已完成
+// 状态机（服务端强制）：pending待接单 → accepted备料中 → ready待签收 → done已完成
 //                        pending → rejected已拒绝 / pending|accepted → cancelled已取消
 
 /// 领料已发料标签本地缓存：每次拉取领料列表后刷新，库存计算据此剔除已发框（离线兜底）
@@ -211,17 +211,8 @@ class _RequisitionPageState extends State<RequisitionPage>
     }
   }
 
-  // ㉖v98 状态筛选定义：''=全部；todo=在办（待接单/备料中/待签收）；其余=具体状态；mine=我下的单；rush=急料
-  // ㉖v129 ready 叫法统一为「已备齐」：卡片徽章与服务器 REQ_STATUS_TEXT 一直是"已备齐"，旧 chip 写"待签收"同一状态两张嘴
-  static const _stNames = {
-    'pending': '待接单',
-    'accepted': '备料中',
-    'ready': '已备齐',
-    'done': '已完成',
-    'rejected': '已拒绝',
-    'cancelled': '已取消',
-    'closed': '已关闭'
-  };
+  // ㉖v98 状态筛选定义：''=全部；todo=在办(页签已删，留作外部下钻兼容)；arch=归档(四终态合并)；其余=具体状态；mine=我下的单；rush=急料
+  // ㉖v296 ready 对外叫法改回「待签收」（v129 曾统一为"已备齐"）：领料员视角行动指令优先——卡片徽章(服务器 REQ_STATUS_TEXT)/页签/推送三处同步，流程条步骤名"备齐"不变
   bool _stMatch(Map r) {
     final st = r["status"]?.toString() ?? "";
     switch (_fltSt) {
@@ -232,7 +223,10 @@ class _RequisitionPageState extends State<RequisitionPage>
       case "rush":
         return r["rush"] == true;
       case "todo":
+        // ㉖v296 页签已删（=三段并集，点了等于没点），保留供驾驶舱等外部下钻兼容
         return ["pending", "accepted", "ready"].contains(st);
+      case "arch": // ㉖v296 归档合并筛选：查旧账专用
+        return ["done", "rejected", "cancelled", "closed"].contains(st);
       default:
         return st == _fltSt;
     }
@@ -757,9 +751,13 @@ class _RequisitionPageState extends State<RequisitionPage>
                                               setState(() => _search = "")),
                                   border: const OutlineInputBorder()),
                             )),
-                        // ㉖v98 状态筛选 chips（单子太多不好找：在办/急料/我下的/各状态带计数，与搜索叠加）
-                        // ㉖v129 人性化重排：流程三段（📥待接单→🔧备料中→📦已备齐）恒定前置——0 也显示，
-                        //   让人一眼扫到"卡在哪个环节"；计数按紧急度着色（待接单>0 橙=有活没人接，备齐>0 青=货到了等你处理）
+                        // ㉖v98 状态筛选 chips（单子太多不好找：各状态带计数，与搜索叠加）
+                        // ㉖v129 人性化重排：流程三段恒定前置——0 也显示，让人一眼扫到"卡在哪个环节"；
+                        //   计数按紧急度着色（待接单>0 橙=有活没人接，待签收>0 青=货到了等你处理）
+                        // ㉖v296 现场反馈落地：①"已备齐"改"📦待签收"（行动指令优先，PDA/服务器徽章同源）
+                        //   ②"在办"=三段并集属重复页签→删（todo码保留供外部下钻）③物料员服务器只下发
+                        //   本人单，"我下的"筛选零效果→仅非物料员渲染 ④done/rejected/cancelled/closed
+                        //   合并🗂归档一枚置末（查旧账专用，干活时不占位）
                         Builder(builder: (bc2) {
                           int cnt(String key) {
                             final old = _fltSt;
@@ -778,7 +776,7 @@ class _RequisitionPageState extends State<RequisitionPage>
                               case "accepted":
                                 return Colors.blue; // 仓管正在备
                               case "ready":
-                                return Colors.teal; // 备齐了=催签收
+                                return Colors.teal; // 货到了=催签收
                               case "rush":
                                 return Colors.redAccent;
                               default:
@@ -789,18 +787,16 @@ class _RequisitionPageState extends State<RequisitionPage>
                           final flow = <List<String>>[
                             ["pending", "📥待接单"],
                             ["accepted", "🔧备料中"],
-                            ["ready", "📦已备齐"],
+                            ["ready", "📦待签收"],
                           ];
+                          // ㉖v296 物料员服务器只下发本人单，"我下的"筛选零效果→不渲染该签
+                          final isMt = Auth.user?.role == "material";
                           final chips = <List<String>>[
                             ["", "全部"],
                             ...flow,
-                            if (cnt("todo") > 0) ["todo", "🕓在办"],
                             if (cnt("rush") > 0) ["rush", "🔥急料"],
-                            ["mine", "我下的"],
-                            for (final e in _stNames.entries)
-                              if (cnt(e.key) > 0 &&
-                                  !flow.any((f) => f[0] == e.key))
-                                [e.key, e.value],
+                            if (!isMt) ["mine", "我下的"],
+                            if (cnt("arch") > 0) ["arch", "🗂归档"], // 查旧账专用，四终态合并
                           ];
                           return SizedBox(
                               height: 38,
@@ -878,6 +874,8 @@ class _RequisitionPageState extends State<RequisitionPage>
                                                   : ""));
                                       // ㉖v129 在办三态显示"卡在这一步多久"：超阈值橙色警示（没人接/备太久/没人签收一眼可见）
                                       final waitH = reqWaitHint(r);
+                                      // ㉖v296 步内进度行：进度条只到"步"，步内还剩多少全靠这行
+                                      final progTxt = reqIssueProgress(r);
                                       return Card(
                                         margin: const EdgeInsets.symmetric(
                                             vertical: 5),
@@ -919,6 +917,18 @@ class _RequisitionPageState extends State<RequisitionPage>
                                                                         .w500,
                                                             color: waitH[1]
                                                                 as Color)),
+                                                  // ㉖v296 步内进度：备料中"🔧 已扫 2框/560件 · 共3框1160件"，
+                                                  // 待签收"📦 共 3框 1160件 待签收"——件数缺记录时只报框数，不硬凑
+                                                  if (progTxt != null)
+                                                    Text(progTxt,
+                                                        style: const TextStyle(
+                                                            fontSize: 11.5,
+                                                            fontWeight:
+                                                                FontWeight
+                                                                    .w500,
+                                                            color:
+                                                                Color(
+                                                                0xFF37474F))),
                                                 ]),
                                             isThreeLine:
                                                 false, // ㉖v199c 行数可变交自适应高度（v129 防裁行教训同款）
@@ -1037,7 +1047,7 @@ Widget reqStepsBar(Map r) {
 /// ㉖v129 在办单"卡在这一步多久"提示——列表人性化的核心缺环：
 /// 满屏"已备齐"分不清刚备好的还是 3 小时没人签收；等待接单/备料中同理。
 /// 返回 [文案, 颜色, 是否超阈值]；非在办三态/无时刻数据返回 null（不显示）。
-/// 阈值：待接单>30分橙（有活没人接）、备料中>60分橙（备太久催一催）、已备齐>30分橙（货到了等人签）
+/// 阈值：待接单>30分橙（有活没人接）、备料中>60分橙（备太久催一催）、待签收>30分橙（货到了等人签）
 List<Object>? reqWaitHint(Map r) {
   final st = r["status"]?.toString() ?? "";
   final now = DateTime.now().millisecondsSinceEpoch;
@@ -1077,6 +1087,42 @@ List<Object>? reqWaitHint(Map r) {
     over ? Colors.deepOrange : Colors.blueGrey.shade400,
     over
   ];
+}
+
+/// ㉖v296 卡片"步内"发料进度行——流程条只到步（下单/接单/备齐/签收），步内还剩多少全靠这行：
+/// 备料中="🔧 已扫 N 框 X 件 · 还需 Y 件"，待签收="📦 共 N 框 X 件 待签收"。
+/// 口径：框数=items[].issued 条数；件数=Σq（纯字符串旧标签无件数→只报框数不硬凑）；
+/// 需求合计剔除 skipped 行（跳过=已确认短装）。无发料记录/pending 等返回 null 不显示。
+String? reqIssueProgress(Map r) {
+  final st = r["status"]?.toString() ?? "";
+  if (st != "accepted" && st != "ready") return null;
+  int boxes = 0;
+  double qty = 0, need = 0;
+  bool hasQty = false; // 有任一数字件数记录；全无（旧格式）回退只报框数
+  double num2(dynamic v) =>
+      v is num ? v.toDouble() : double.tryParse(v?.toString() ?? "") ?? 0;
+  for (final e in List<Map>.from(r["items"] ?? [])) {
+    for (final x in List.from(e["issued"] ?? [])) {
+      boxes++; // 字符串旧标签也算 1 框
+      if (x is Map) {
+        final q = num2(x["q"]);
+        if (q > 0) hasQty = true;
+        qty += q;
+      }
+    }
+    if (e["skipped"] != true) need += num2(e["qty"]);
+  }
+  if (boxes == 0 && qty <= 0) return null; // 零发料记录（如刚接单）不显示
+  if (st == "accepted") {
+    if (!hasQty) return "🔧 已扫 $boxes 框"; // 旧格式无件数记录：只报框数，不用0冒充
+    final left = need - qty;
+    return left > 0
+        ? "🔧 已扫 $boxes 框 ${_fmtInvNum(qty)} 件 · 还需 ${_fmtInvNum(left)} 件"
+        : "🔧 已扫 $boxes 框 ${_fmtInvNum(qty)} 件";
+  }
+  return hasQty
+      ? "📦 共 $boxes 框 ${_fmtInvNum(qty)} 件 待签收"
+      : "📦 共 $boxes 框 待签收";
 }
 
 // ---------- 新建领料单弹层：从库存选零件号+数量，可多行 ----------
@@ -3671,7 +3717,7 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
       const stTxt = {
         'pending': '待接单',
         'accepted': '备料中',
-        'ready': '已备齐',
+        'ready': '待签收', // ㉖v296 与徽章/页签统一叫法
         'done': '已签收',
         'cancelled': '已取消',
         'rejected': '已拒单'

@@ -96,13 +96,15 @@ const now = Date.now();
 // ===== ⑤ 源码锚点（Dart 侧改动在位）=====
 {
   const dart = fs.readFileSync(path.join(__dirname, '..', 'lib', 'requisition_page.dart'), 'utf8');
-  TT('E1 ready 叫法统一已备齐', dart.includes("'ready': '已备齐'") && !dart.includes("'ready': '待签收'"));
-  TT('E2 流程三段恒定前置（0也显示）', dart.includes('["pending", "📥待接单"]') && dart.includes('["accepted", "🔧备料中"]') && dart.includes('["ready", "📦已备齐"]') && dart.includes('...flow,'));
-  TT('E3 计数语义着色', dart.includes('case "pending": return Colors.deepOrange') && dart.includes('case "ready": return Colors.teal'));
-  TT('E4 在办态其余状态去重（flow 已含不再出）', dart.includes('!flow.any((f) => f[0] == e.key)'));
+  // ㉖v296 同步：ready 叫法改回「待签收」；"在办"页签删除、全状态遍历渲染移除（终态并入🗂归档）；
+  //   E3/E7 两条断言文本本就与后续版本改写后的代码不符（v296 前基线即 FAIL 的旧漂移），按现状修正
+  TT('E1 ready 叫法统一待签收（v296）', dart.includes("'ready': '待签收'") && !dart.includes("'ready': '已备齐'"));
+  TT('E2 流程三段恒定前置（0也显示）', dart.includes('["pending", "📥待接单"]') && dart.includes('["accepted", "🔧备料中"]') && dart.includes('["ready", "📦待签收"]') && dart.includes('...flow,'));
+  TT('E3 计数语义着色', dart.includes('return Colors.deepOrange; // 还没人接单') && dart.includes('return Colors.teal; // 货到了'));
+  TT('E4 全状态遍历渲染已移除（v296 终态并入归档）', !dart.includes('for (final e in _stNames.entries)'));
   TT('E5 卡片等待时长行在位', dart.includes('final waitH = reqWaitHint(r);') && dart.includes('if (waitH != null)'));
   TT('E6 阈值与回退链在位', dart.includes('warnMin = 30') && dart.includes('warnMin = 60') && dart.includes('msOfV(r["readyAt"]) ?? msOfV(r["acceptedAt"]) ?? msOfV(r["createdAt"])'));
-  TT('E7 自适应高度防裁切', dart.includes('isThreeLine: waitH == null'));
+  TT('E7 自适应高度防裁切', dart.includes('isThreeLine:') && dart.includes('行数可变交自适应高度'));
   TT('E8 ISO串/数字毫秒双兼容', dart.includes('if (v is num) return v.toInt() > 0 ? v.toInt() : null;'));
   TT('E9 未来时刻负数防护', dart.includes('if (m < 0) return null;'));
 }

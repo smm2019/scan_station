@@ -3269,7 +3269,8 @@ function newToken() { return crypto.randomBytes(24).toString('hex'); }
 function safeUser(u) { return { id: u.id, username: u.username, name: u.name, role: u.role, enabled: u.enabled, mustChangePw: !!u.mustChangePw }; }
 
 // ---------------- 领料单辅助 ----------------
-const REQ_STATUS_TEXT = { pending: '待接单', accepted: '备料中', ready: '已备齐', done: '已完成', rejected: '已拒绝', cancelled: '已取消', closed: '已关闭' };
+// ㉖v296 ready 对外叫法改回「待签收」（v129 曾统一为"已备齐"）：领料员视角行动指令优先；PDA徽章/网页/推送同源于此
+const REQ_STATUS_TEXT = { pending: '待接单', accepted: '备料中', ready: '待签收', done: '已完成', rejected: '已拒绝', cancelled: '已取消', closed: '已关闭' };
 function reqItemsText(r) { return r.items.map(i => `${i.partNo}×${i.qty}`).join('、'); }
 // 下单通知用：每行零件×数量→建议货位（同步账本 FIFO），无数据标"待补齐/无货"
 function reqItemsSuggestText(r) {
@@ -10028,9 +10029,9 @@ return send(res, 200, {
               _finTxt = `全部行处理完成${r.shortInfo ? '，短装：' + r.shortInfo : ''}，待签收`;
             }
             hpush(_finTxt);
-            notify(r.by, 'req_ready', `你的领料单 ${r.no} ${_zeroOut ? '0 发料空转（若系重复提交请直接取消本单）' : '已备齐' + (r.shortInfo ? '（短装：' + r.shortInfo + '）' : '')}，请${_zeroOut ? '核对处理' : '确认收货'}`, r.id);
+            notify(r.by, 'req_ready', `你的领料单 ${r.no} ${_zeroOut ? '0 发料空转（若系重复提交请直接取消本单）' : '已备好待签收' + (r.shortInfo ? '（短装：' + r.shortInfo + '）' : '')}，请${_zeroOut ? '核对处理' : '确认收货'}`, r.id);
             db.users.filter(x => x.role === 'warehouse' && x.enabled && x.id !== u.id).forEach(x =>
-              notify(x.id, 'req_ready_wh', `领料单 ${r.no}（${r.byName}）${_zeroOut ? '0 发料空转，建议协调取消' : '已备齐' + (r.shortInfo ? '，短装：' + r.shortInfo : '')}`, r.id));
+              notify(x.id, 'req_ready_wh', `领料单 ${r.no}（${r.byName}）${_zeroOut ? '0 发料空转，建议协调取消' : '已备好待签收' + (r.shortInfo ? '，短装：' + r.shortInfo : '')}`, r.id));
           };
 
           if (act === 'accept') {

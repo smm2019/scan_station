@@ -1371,7 +1371,7 @@ async function qLoad(silent){const j=await api('/api/requisitions/queue');if(!j.
  let h='<div class="row" style="align-items:center"><b style="font-size:14px">🚦 备料排队看板</b>';
  if(!items.length)h+='<span class="tag t-d">队列清空 · 全部备妥 🎉</span>';
  else h+='<span class="tag t-a">'+items.length+' 单在队</span><span class="tag t-p">'+waiting.length+' 待接单</span><span class="tag" style="background:rgba(46,125,50,.12);color:var(--ok)">'+serving.length+' 备料中</span><span class="tag t-x">🤖 AGV 在跑 '+(b.agvActive||0)+' 任务</span>';
- if(b.prepAvgMin)h+='<span style="font-size:11.5px;color:var(--sub)" title="按近期已备齐单实测均值，用于下单回执的预计等待">近均 '+b.prepAvgMin+' 分/单</span>';
+ if(b.prepAvgMin)h+='<span style="font-size:11.5px;color:var(--sub)" title="按近期待签收单实测均值，用于下单回执的预计等待">近均 '+b.prepAvgMin+' 分/单</span>';
  h+='<span class="sp"></span><span style="font-size:11px;color:var(--sub)">'+(silent?'自动刷新 ':'')+new Date(b.at||Date.now()).toLocaleTimeString('zh-CN',{hour12:false})+'</span></div>';
  if(!items.length){$('#qcard').innerHTML=h+'<div style="color:var(--sub);padding:26px 0;text-align:center">当前没有待接单/备料中的领料单——仓库进度健康</div>';return}
  // 取号条：横向排队卡（首位=最久等；备料中绿带🔧；待接橙；急料🔥；仓管就地接单）
