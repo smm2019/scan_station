@@ -361,6 +361,8 @@ class BatchInfo {
   // ㉖v181 货架标准动线：1=货架范围盘（勾选细化到层格位，NB02 框经 AGV 拉架到台站核对→
   // 钉死归位，人不去货架前；地面 NB03/来料 NB04 与点名盘不受影响）。默认 0=旧任务原行为。
   int invAgvMode = 0;
+  int invPickBoxes = 0; // ㉖v301 应扫清单的【物理框数】（整托多标签=1框，boxKey 去重）。旧任务=0，显示处回退按标签数
+  int invPickShelfBoxes = 0; // ㉖v301 其中 AGV 货架框的物理框数（AGV 弹窗/工单入口显示用）
   String invMissJson = ""; //结束后回写：未盘到清单 JSON [{c,p,l,st}]
   BatchInfo({
     required this.batchId,
@@ -377,6 +379,8 @@ class BatchInfo {
     this.invPickCodes = const [],
     this.invPickShelf = const [],
     this.invAgvMode = 0,
+    this.invPickBoxes = 0,
+    this.invPickShelfBoxes = 0,
     this.invMissJson = "",
   });
 }

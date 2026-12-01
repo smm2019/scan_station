@@ -64,6 +64,31 @@ String invZoneOf(String locCode) {
   }
   return invShelfOf(c);
 }
+/// ㉖v301 物理框键：整托多标签=同一物理框（AGV 整托叉取一单），与服务端 boxKeyOf 同源
+/// （托号→同位同件→单码）。旧盘点树/AGV 计数/结束盘点按 shelfPlacements 行数=标签码数计数，
+/// 一托 N 标签被数成 N 框，且结束盘点把兄弟标签判"未盘到"=虚报盘亏（用户实锤=严重错误）。
+/// 托号两级回退（本机采集扩展→账本缓存）与库存页 computeStock 完全同源。
+String invBoxKeyOf(String code, String loc, Map<String, LabelInfo> info, Map<String, RecordExtra> extra) {
+  final cu = code.trim().toUpperCase();
+  final ex = extra[cu];
+  var pid = (ex != null && ex.palletId.isNotEmpty) ? ex.palletId : (info[cu]?.palletId ?? "");
+  pid = pid.trim().toUpperCase();
+  final pn = (info[cu]?.partNo ?? "").trim().toUpperCase();
+  final lu = loc.trim().toUpperCase();
+  if (pid.isNotEmpty) return 'P|$pid';
+  if (lu.isNotEmpty && pn.isNotEmpty) return 'L|$lu|$pn';
+  return 'C|$cu';
+}
+
+/// ㉖v301 标签清单→物理框数（按 invBoxKeyOf 去重）。locOf=码→货位（L 键兜底用）。
+int invPhysBoxCount(List<String> codes, Map<String, String> locOf, Map<String, LabelInfo> info, Map<String, RecordExtra> extra) {
+  final seen = <String>{};
+  for (final c in codes) {
+    seen.add(invBoxKeyOf(c, locOf[c] ?? "", info, extra));
+  }
+  return seen.length;
+}
+
 bool invLocInScope(String locCode, List<String> scope) {
   if (scope.isEmpty) return true;
   return scope.contains(invZoneOf(locCode)) || scope.contains(locCode.trim().toUpperCase()) || scope.contains(invShelfOf(locCode));
@@ -356,13 +381,16 @@ String _invCsvField(String v) {
   return v;
 }
 
+/// ㉖v301 点名盘"应扫 N 框"统一口径：建单时存了物理框数（去重后）就用它，旧任务回退标签数
+int invPhysPickBoxCount(BatchInfo t) => t.invPickBoxes > 0 ? t.invPickBoxes : t.invPickCodes.length;
+
 /// 生成差异报表 CSV（零件级 + 货位级 + 异常清单）
 String buildInvDiffCsv(BatchInfo task, InvDiffResult d) {
   final mv = invPairMoveSuggest(d);
   String s = "盘点任务,${_invCsvField(task.batchId)},${_invCsvField(task.batchRemark)},基准版本 账面:${_invCsvField(task.invBookKey)} 货位:${_invCsvField(task.invLocKey)},范围:${_invCsvField(task.invScope.isEmpty ? "全盘" : task.invScope.join("/"))}\n";
   // ㉖v174 点名盘：头行加应扫/未盘到摘要，并单列未盘到清单（导出即带"该在的都在吗"结论）
   if (task.invPickMode == 1) {
-    s += "点名盘,应扫${task.invPickCodes.length}框";
+    s += "点名盘,应扫${invPhysPickBoxCount(task)}框";
     try {
       if (task.invMissJson.isNotEmpty) {
         final miss = jsonDecode(task.invMissJson) as List;
@@ -481,6 +509,10 @@ Future<Map<String, dynamic>> buildPickPlan(String raw) async {
     spByCode[p.goodsCode.trim().toUpperCase()] = p;
   }
   final labelRows = await _globalIsar.labelInfos.where().findAll();
+  // ㉖v301 托号/零件号缓存一次查齐（物理框数=boxKey 去重需托号；托号两级回退与库存页同源）
+  final _infoMap = <String, LabelInfo>{for (final e in labelRows) e.goodsCode.trim().toUpperCase(): e};
+  final _extraMap = <String, RecordExtra>{for (final e in await _globalIsar.recordExtras.where().findAll()) e.goodsCode.trim().toUpperCase(): e};
+  final _locOfCode = <String, String>{for (final e in sp) e.goodsCode.trim().toUpperCase(): e.loc.trim().toUpperCase()};
   final pnToCodes = <String, List<String>>{};
   for (final e in labelRows) {
     final pn = e.partNo.trim().toUpperCase();
@@ -533,14 +565,20 @@ Future<Map<String, dynamic>> buildPickPlan(String raw) async {
     shelfCodes = sCodes;
     if (shelfCnt.isNotEmpty) {
       final sl = shelfCnt.entries.toList()..sort((a, b) => a.key.compareTo(b.key));
-      warn.add('🚛 搬运计划：AGV货架 $shelfBox 框在 ${shelfCnt.length} 个货架上 → 需拉 ${shelfCnt.length} 趟（${sl.take(5).map((e) => '${e.key}:${e.value}框').join('、')}${sl.length > 5 ? ' 等' : ''}）');
+      // ㉖v301 搬运计划按物理框计（整托一单）：shelfBox 是标签数，物理框数与工单数按 boxKey 去重给出
+      final _sp2 = invPhysBoxCount(sCodes, _locOfCode, _infoMap, _extraMap);
+      warn.add('🚛 搬运计划：AGV货架 $shelfBox 标签 · $_sp2 物理框在 ${shelfCnt.length} 个货架上 → 需拉 ${shelfCnt.length} 趟，建 ${_sp2} 张工单（整托多标签同托一单）（${sl.take(5).map((e) => '${e.key}:${e.value}标签').join('、')}${sl.length > 5 ? ' 等' : ''}）');
       warn.add('　→ 可在任务卡点「AGV搬运」指定这些框发起盲区抽盘通道（拉架到台站→核对→钉死归位），也可人工先叫车拉架再扫');
     }
     if (gnd > 0) warn.add('👣 地面/来料区 $gnd 框：人到格位直接扫，无需叫车');
     if (stn > 0) warn.add('🏭 已在站台 $stn 框：顺手盘');
   }
-  warn.insert(0, '输入 ${toks.length} 条（零件$nPart · 货位$nLoc · 标签$nCode）→ 应扫 ${codes.length} 框');
-  return {'codes': codes.toList()..sort(), 'warn': warn, 'shelf': shelfCodes};
+  // ㉖v301 物理框数：整托多标签=1框（boxKey 去重，与 AGV 整托一单同源）。旧版把标签数当框数
+  // 显示，与"AGV 取框到站台"及建单数对不上=误导（用户实锤：整托被当成几框，严重错误）
+  final nPhys = invPhysBoxCount(codes.toList(), _locOfCode, _infoMap, _extraMap);
+  final nShelfPhys = invPhysBoxCount(shelfCodes, _locOfCode, _infoMap, _extraMap);
+  warn.insert(0, '输入 ${toks.length} 条（零件$nPart · 货位$nLoc · 标签$nCode）→ 应扫 ${codes.length} 标签 · $nPhys 物理框${nPhys < codes.length ? "（含整托多标签同框）" : ""}');
+  return {'codes': codes.toList()..sort(), 'warn': warn, 'shelf': shelfCodes, 'boxes': nPhys, 'shelfBoxes': nShelfPhys};
 }
 
 // ===================== 盘点·首页（任务列表） =====================
@@ -693,6 +731,7 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
   bool _pickBusy = false; // 正在展开清单
   List<String> _pickCodes = const []; // 展开出的应扫清单
   List<String> _pickWarn = const []; // 展开警示行（查无/无在架/命中框数）
+  int _pickBoxesN = 0; // ㉖v301 展开清单对应的物理框数（整托多标签同框去重后，0=无整托）
 
   @override
   void dispose() {
@@ -710,6 +749,7 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
       setState(() {
         _pickCodes = List<String>.from(r['codes'] ?? const []);
         _pickWarn = List<String>.from(r['warn'] ?? const []);
+        _pickBoxesN = (r['boxes'] as num?)?.toInt() ?? 0; // ㉖v301
         _pickBusy = false;
       });
     } catch (e) {
@@ -853,7 +893,7 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
                   style: FilledButton.styleFrom(backgroundColor: const Color(0xFF515BD4), foregroundColor: Colors.white),
                 ),
                 const SizedBox(width: 10),
-                Text(_pickCodes.isEmpty ? "尚未展开" : "应扫 ${_pickCodes.length} 框", style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _pickCodes.isEmpty ? Colors.grey : const Color(0xFF2E7D32))),
+                Text(_pickCodes.isEmpty ? "尚未展开" : _pickBoxesN > 0 && _pickBoxesN < _pickCodes.length ? "应扫 ${_pickCodes.length} 标签 · $_pickBoxesN 物理框（整托多标签同框）" : "应扫 ${_pickCodes.length} 框", style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _pickCodes.isEmpty ? Colors.grey : const Color(0xFF2E7D32))),
               ]),
               if (_pickWarn.isNotEmpty) ...[
                 const SizedBox(height: 8),
@@ -949,6 +989,7 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
     // 核对通道（拉架→核对→钉死归位，人不去货架前）——用户定标：盲区抽盘就是货架盘标准。
     List<String> pickCodes = const [], pickShelf = const [];
     int agvMode = 0;
+    int pickBoxes = 0, pickShelfBoxes = 0; // ㉖v301 物理框数（整托多标签=1框）
     String rawInput = "";
     if (_pickMode == 1) {
       if (_pickBusy) {
@@ -958,6 +999,8 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
       final r = await buildPickPlan(_pickCtrl.text);
       pickCodes = List<String>.from(r['codes'] ?? const []);
       pickShelf = List<String>.from(r['shelf'] ?? const []); // ㉖v174c 其中属 AGV 货架的框（整合"盲区抽盘"通道发起搬运用）
+      pickBoxes = (r['boxes'] as num?)?.toInt() ?? 0;
+      pickShelfBoxes = (r['shelfBoxes'] as num?)?.toInt() ?? 0;
       rawInput = _pickCtrl.text.trim();
       if (pickCodes.isEmpty) {
         if (!mounted) return;
@@ -968,6 +1011,8 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
       final r = await buildPickPlan(_scope.join(","));
       pickCodes = List<String>.from(r['codes'] ?? const []);
       pickShelf = List<String>.from(r['shelf'] ?? const []);
+      pickBoxes = (r['boxes'] as num?)?.toInt() ?? 0;
+      pickShelfBoxes = (r['shelfBoxes'] as num?)?.toInt() ?? 0;
       rawInput = _scope.join(", ");
       agvMode = 1;
       if (pickCodes.isEmpty) {
@@ -989,6 +1034,8 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
       invPickRaw: rawInput,
       invPickCodes: pickCodes,
       invPickShelf: pickShelf,
+      invPickBoxes: pickBoxes,
+      invPickShelfBoxes: pickShelfBoxes,
       invAgvMode: agvMode,
     );
     try {
@@ -1085,11 +1132,14 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
               if (_locKey.isEmpty)
                 const Card(child: Padding(padding: EdgeInsets.all(14), child: Text("未绑定货位基准，无法圈定范围，本次为全盘盘点。\n想做循环盘点请在第二步绑定货位基准。", style: TextStyle(fontSize: 13))))
               else
-                FutureBuilder<(List<BaselineLoc>, List<ShelfPlacement>)>(
+                FutureBuilder<(List<BaselineLoc>, List<ShelfPlacement>, Map<String, LabelInfo>, Map<String, RecordExtra>)>(
                   future: () async {
                     final a = await _globalIsar.baselineLocs.filter().fileKeyEqualTo(_locKey).findAll();
                     final b = await _globalIsar.shelfPlacements.where().findAll(); // ㉖v181 格位框数=账本在架码数（与展开清单同源）
-                    return (a, b);
+                    // ㉖v301 框键去重需托号/零件号：随货位基准带出账本两表（托号两级回退，与库存页同源）
+                    final info = <String, LabelInfo>{for (final e in await _globalIsar.labelInfos.where().findAll()) e.goodsCode.trim().toUpperCase(): e};
+                    final extra = <String, RecordExtra>{for (final e in await _globalIsar.recordExtras.where().findAll()) e.goodsCode.trim().toUpperCase(): e};
+                    return (a, b, info, extra);
                   }(),
                   builder: (ctx, sn) {
                     if (!sn.hasData) return const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator()));
@@ -1116,15 +1166,16 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
                       zones.addAll(locs.where((c) { if (_scopeType.isEmpty) return true; if (!c.startsWith(_scopeType == 'shelf' ? 'NB02' : _scopeType == 'ground' ? 'NB03' : 'NB04')) return false; return !c.contains('-CK-'); }).map(invZoneOf).toSet()); // ㉖v120 三类前缀映射（原二元判断会把来料区误归地面）
                       zones.sort();
                     }
-                    // 每格位在架框数=账本在架码数（㉖v181：与创建时 buildPickPlan 展开同源于
-                    // shelfPlacements——基线货位行是"位×零件"不是码行，数它会把"1框多零件"算成
-                    // 多框，勾选时显示的框数与展开结果不一致=又一次承诺与结果不符）
-                    final boxCnt = <String, int>{};
+                    // ㉖v301 每格位在架框数=物理框数（整托多标签=1框，boxKey 托号→同位同件→单码，
+                    // 与服务端 boxKeyOf/AGV 整托一单同源）。旧版逐 shelfPlacements 行计数=标签码数，
+                    // 一托 N 标签被数成 N 框，与"AGV 取框到站台"及结束盘点对不上=虚报（用户实锤=严重错误）
+                    final boxSeen = <String, Set<String>>{};
                     for (final p in sn.data!.$2) {
                       final l = p.loc.trim().toUpperCase();
                       if (l.isEmpty) continue;
-                      boxCnt[l] = (boxCnt[l] ?? 0) + 1;
+                      (boxSeen[l] ??= <String>{}).add(invBoxKeyOf(p.goodsCode, l, sn.data!.$3, sn.data!.$4));
                     }
+                    final boxCnt = <String, int>{for (final e in boxSeen.entries) e.key: e.value.length};
                     int nCell = 0, nBox = 0; final Set<String> nShelf = {};
                     for (final z in _scope) { final b = boxCnt[z] ?? 0; if (b > 0) { nCell++; nBox += b; nShelf.add(invShelfOf(z)); } }
                     return Card(
@@ -1228,7 +1279,7 @@ class _InvTaskCreatePageState extends State<_InvTaskCreatePage> {
                       Text("货位基准：${_locName.isEmpty ? "未选择（不做串位/超量判定）" : "$_locName（$_locInfo）"}"),
                       const SizedBox(height: 6),
                       if (_pickMode == 1) ...[
-                        Text("盘点方式：点名盘 · 应扫 ${_pickCodes.length} 框"),
+                        Text("盘点方式：点名盘 · 应扫 ${_pickBoxesN > 0 && _pickBoxesN < _pickCodes.length ? "${_pickCodes.length} 标签 · $_pickBoxesN 物理框" : "${_pickCodes.length} 框"}"),
                         const SizedBox(height: 6),
                         Text("点名输入：${_pickCtrl.text.trim().replaceAll(RegExp(r'\s+'), " / ")}", style: const TextStyle(fontSize: 12, fontFamily: "monospace")),
                         const SizedBox(height: 6),
@@ -1417,7 +1468,23 @@ class _InvScanPageState extends State<_InvScanPage> {
   /// ㉖v193 AGV 工作台卡片：头部批次汇总+展开逐框行（排序=要办的在前；行内按状态给主操作：发车/核对/归位）
   Widget _agvWorkCard() {
     final shelf = widget.task.invPickShelf.map((e) => e.trim().toUpperCase()).toSet();
-    final started = _agvQ.length;
+    // ㉖v301 按【物理框/工单】计数：一托多标签只建一张工单（服务端整托一单），旧版用工单数比
+    // 标签数（shelf.length），整托任务永远显示"若干框未发起"=误导。发起覆盖=该标签本身或其
+    // 兄弟标签已有本任务工单；总数优先用建单时算好的物理框数（旧任务=0 回退按覆盖标签数）
+    final covered = <String>{};
+    for (final k in _agvQ.keys) {
+      final ku = k.trim().toUpperCase();
+      if (shelf.contains(ku)) covered.add(ku);
+      for (final s in ((_agvQ[k]?["sibs"] as List?) ?? const [])) {
+        final su = s.toString().trim().toUpperCase();
+        if (shelf.contains(su)) covered.add(su);
+      }
+    }
+    for (final e in _agvSib.entries) {
+      if (_agvQ.containsKey(e.value) && shelf.contains(e.key)) covered.add(e.key);
+    }
+    final physTotal = widget.task.invPickShelfBoxes > 0 ? widget.task.invPickShelfBoxes : shelf.length;
+    final startedPhys = widget.task.invPickShelfBoxes > 0 ? _agvQ.length : covered.length;
     int okN = 0, actN = 0;
     for (final q in _agvQ.values) {
       final st = (q["state"] ?? "").toString();
@@ -1443,12 +1510,12 @@ class _InvScanPageState extends State<_InvScanPage> {
                   const Icon(Icons.local_shipping, size: 18, color: Color(0xFF3949AB)),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(started == 0
-                        ? 'AGV 工作台：${shelf.length} 框待发起（点右上 🚚 一键发起）'
-                        : 'AGV 工作台：已核对 $okN/${shelf.length} 框${actN > 0 ? " · $actN 框待处理" : ""}${started < shelf.length ? "｜${shelf.length - started} 框未发起" : ""}',
+                    child: Text(startedPhys == 0
+                        ? 'AGV 工作台：$physTotal 框待发起（点右上 🚚 一键发起）'
+                        : 'AGV 工作台：已核对 $okN/$physTotal 框${actN > 0 ? " · $actN 框待处理" : ""}${startedPhys < physTotal ? "｜${physTotal - startedPhys} 框未发起" : ""}',
                         style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: Color(0xFF303F9F))),
                   ),
-                  if (started > 0 && actN > 0)
+                  if (startedPhys > 0 && actN > 0)
                     TextButton(
                       onPressed: () async {
                         final r = await AuthApi.countDeploy(sid: widget.task.batchId); // 批量发车：本任务全部待发车一次下发
@@ -1655,7 +1722,7 @@ class _InvScanPageState extends State<_InvScanPage> {
           builder: (dc) => AlertDialog(
             icon: const Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 34),
             title: const Text("不在点名清单内"),
-            content: Text("标签 $upCode 不在本任务应扫清单（${widget.task.invPickCodes.length} 框）内。\n可能是：串位/挪架/清单展开后新入的框。\n\n「仍记录」= 照常入账并备注清单外；「不记录」= 丢弃本次扫码。"),
+            content: Text("标签 $upCode 不在本任务应扫清单（${invPhysPickBoxCount(widget.task)} 框）内。\n可能是：串位/挪架/清单展开后新入的框。\n\n「仍记录」= 照常入账并备注清单外；「不记录」= 丢弃本次扫码。"),
             actions: [
               TextButton(onPressed: () => Navigator.pop(dc, false), child: const Text("不记录")),
               FilledButton(onPressed: () => Navigator.pop(dc, true), child: const Text("仍记录")),
@@ -1917,13 +1984,17 @@ class _InvScanPageState extends State<_InvScanPage> {
   Future<void> _agvTransport() async {
     final codes = widget.task.invPickShelf;
     if (codes.isEmpty) return;
+    // ㉖v301 按物理框表述（整托多标签=1框=1张工单，服务端整托一单）。旧版报标签数=整托双标签
+    // 显示"2 框逐框建单"，实际只建 1 单，现场按 2 单等结果必然对不上（用户实锤=严重错误）
+    final physN = widget.task.invPickShelfBoxes > 0 ? widget.task.invPickShelfBoxes : codes.length;
+    final sibExtra = codes.length - physN;
     final go = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
               title: const Text("AGV 搬运发起"),
-              content: Text("本任务有 ${codes.length} 个 AGV 货架框（在架清单中）。\n"
-                  "将逐框建搬运工单：AGV 取框到站台 → 到台扫码核对 → 归位回原格（钉死原格位）。\n"
-                  "· 到台核对在工单看板做；核对相符的框，结束任务时自动算「已盘到」\n"
+              content: Text("本任务有 $physN 个 AGV 货架框（在架清单中）${sibExtra > 0 ? "，含整托多标签共 ${codes.length} 张标签" : ""}。\n"
+                  "将按框建搬运工单（整托多标签同托一张单）：AGV 取框到站台 → 到台扫码核对 → 归位回原格（钉死原格位）。\n"
+                  "· 到台核对在工单看板做；核对相符的框，结束任务时自动算「已盘到」（整托随主标签核对即算盘到）\n"
                   "· 已在盘点/搬运中的框会自动跳过并说明原因\n\n确认发起？"),
               actions: [
                 TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text("取消")),
@@ -2025,10 +2096,11 @@ class _InvScanPageState extends State<_InvScanPage> {
           final isMain = c == (q["code"] ?? "").toString().trim().toUpperCase();
           // 核对相符=已盘到：仅主标签行计入，防一次核对把整托兄弟行全销掉、掩盖兄弟标签件数差异
           if ((st == "done" || st == "returning") && df == null) {
-            if (isMain) { agvOkN++; continue; }
-            // 兄弟标签行：随同托主标签一起归位，但本标签件数未单独验证 → 仍列未盘到请复核
-            missN++;
-            rows.add({"c": c, "p": pnOf[c] ?? "", "l": locOf[c] ?? "", "st": "miss", "r": "同托标签已随主标签归位，本标签件数未单独验证，请复核"});
+            // ㉖v301 整托多标签=同一物理框（AGV 整托一叉、一张工单）。主标签核对相符=整托盘到，
+            // 兄弟标签随托同取同归，物理上就是同一框，必须一并算盘到。旧版把兄弟行判"未盘到"
+            // =一托白跑一趟 AGV 还虚报 N-1 框盘亏（用户实锤=严重错误）。件数差异由工单 diff 承接
+            // （服务器按扫到标签自己的账面数比对，不符会走 agvDiff 分支，不会漏进本分支）。
+            agvOkN++;
             continue;
           }
           // ㉖v204 不符单经人工归位后闭环（done/returning 仍带 diff）：计入盘到，不再误判盘亏
@@ -2054,13 +2126,16 @@ class _InvScanPageState extends State<_InvScanPage> {
       }
       missJson = jsonEncode(rows);
     }
-    final notDepN = task.invPickMode == 1 ? task.invPickShelf.length - _agvQ.keys.map((e) => e.trim().toUpperCase()).toSet().intersection(task.invPickShelf.map((e) => e.trim().toUpperCase()).toSet()).length : 0; // ㉖v193 从未发起AGV搬运的货架框数
+    final _undep = task.invPickShelfBoxes - _agvQ.length; // ㉖v301 整托一单：工单数对物理框数
+    final notDepN = task.invPickMode != 1 ? 0
+        : task.invPickShelfBoxes > 0 ? (_undep > 0 ? _undep : 0)
+        : task.invPickShelf.length - _agvQ.keys.map((e) => e.trim().toUpperCase()).toSet().intersection(task.invPickShelf.map((e) => e.trim().toUpperCase()).toSet()).length; // ㉖v193 从未发起AGV搬运的货架框数（旧任务无框数字段回退标签口径）
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text("结束盘点任务"),
         content: Text(task.invPickMode == 1
-            ? "点名盘：应扫 ${task.invPickCodes.length} 框"
+            ? "点名盘：应扫 ${invPhysPickBoxCount(task)} 框"
                 "${agvOkN > 0 ? "，其中 AGV 通道已核对 $agvOkN 框" : ""}\n"
                 "· 仍在架未扫到：$missN 框 ${missN > 0 ? "（需现场复核：缺失/串位/架还没拉过来）" : ""}\n"
                 "· 已出库或已消账：$goneN 框（盘点期间正常流转，不算缺失）"
@@ -2129,7 +2204,7 @@ class _InvScanPageState extends State<_InvScanPage> {
                           Expanded(child: Text(_curLoc.isNotEmpty ? "当前货位：$_curLoc（点击更换）" : (_curZone.isNotEmpty ? "整区盘点：$_curZone · 自动归位（点击更换）" : "未绑定，点击选择货区（整区·推荐）或货位"), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _bound ? const Color(0xFF3949AB) : Colors.red))),
                           // ㉖v174c 整合：点名任务含 AGV 货架框 → 一键经"盲区抽盘"通道发起拉架（拉架→核对→钉死归位），进度在工单看板
                           if (widget.task.invPickMode == 1 && widget.task.invPickShelf.isNotEmpty)
-                            IconButton(tooltip: "AGV搬运（${widget.task.invPickShelf.length} 货架框）", onPressed: _agvTransport, icon: const Icon(Icons.local_shipping, size: 20, color: Color(0xFF3949AB))),
+                            IconButton(tooltip: "AGV搬运（${widget.task.invPickShelfBoxes > 0 ? widget.task.invPickShelfBoxes : widget.task.invPickShelf.length} 货架框）", onPressed: _agvTransport, icon: const Icon(Icons.local_shipping, size: 20, color: Color(0xFF3949AB))),
                           const Icon(Icons.swap_horiz, size: 18),
                         ],
                       ),
@@ -2421,7 +2496,7 @@ class _InvDiffPageState extends State<_InvDiffPage> {
                       // ㉖v174b 点名盘摘要：按结束前最新账本拆"仍在架未扫到(真需复核)/期间已出库(正常)"
                       int r = 0, g = 0;
                       try { if (widget.task.invMissJson.isNotEmpty) { for (final m in (jsonDecode(widget.task.invMissJson) as List)) { if ((m as Map)['st'] == 'gone') { g++; } else { r++; } } } } catch (_) {}
-                      return Text("点名盘 应扫 ${widget.task.invPickCodes.length}${widget.task.invMissJson.isEmpty ? "" : (r + g == 0 ? "/全部盘到" : "/未扫到${r + g}(真$r·出库$g)")}", style: TextStyle(color: r > 0 ? const Color(0xFFE65100) : const Color(0xFF0891B2), fontWeight: FontWeight.bold));
+                      return Text("点名盘 应扫 ${invPhysPickBoxCount(widget.task)}${widget.task.invMissJson.isEmpty ? "" : (r + g == 0 ? "/全部盘到" : "/未扫到${r + g}(真$r·出库$g)")}", style: TextStyle(color: r > 0 ? const Color(0xFFE65100) : const Color(0xFF0891B2), fontWeight: FontWeight.bold));
                     }(),
                     if (d.outsideScope.isNotEmpty) Text("范围外 ${d.outsideScope.length} 码", style: const TextStyle(color: Color(0xFF0891B2))),
                   ]),
@@ -2452,10 +2527,10 @@ class _InvDiffPageState extends State<_InvDiffPage> {
                     child: Padding(
                       padding: const EdgeInsets.all(12),
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(allGot ? "点名盘点：应扫 ${widget.task.invPickCodes.length} 框，全部盘到 ✅"
+                        Text(allGot ? "点名盘点：应扫 ${invPhysPickBoxCount(widget.task)} 框，全部盘到 ✅"
                             : agvBad.isNotEmpty ? "点名盘：⚠ ${agvBad.length} 框 AGV 核对不符（红列，须人工处理后方可结案）${real.isNotEmpty ? "，另 ${real.length} 框仍在架未扫到" : ""}"
-                            : real.isEmpty ? "点名盘点：应扫 ${widget.task.invPickCodes.length} 框，未扫到 ${gone.length} 框均为盘点期间正常出库/消账，无缺失 ✅"
-                            : "点名盘：应扫 ${widget.task.invPickCodes.length} 框，${real.length} 框仍在架未扫到（需复核），另 ${gone.length} 框期间已出库（正常）",
+                            : real.isEmpty ? "点名盘点：应扫 ${invPhysPickBoxCount(widget.task)} 框，未扫到 ${gone.length} 框均为盘点期间正常出库/消账，无缺失 ✅"
+                            : "点名盘：应扫 ${invPhysPickBoxCount(widget.task)} 框，${real.length} 框仍在架未扫到（需复核），另 ${gone.length} 框期间已出库（正常）",
                           style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: agvBad.isNotEmpty ? const Color(0xFFC62828) : allGot || real.isEmpty ? Colors.green : const Color(0xFFE65100))),
                         if (agvBad.isNotEmpty) ...[
                           const SizedBox(height: 6),
