@@ -118,6 +118,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   C('A6 网页灯数据源 SYSST.push', HTML.includes('const _ps=SYSST&&SYSST.push;'));
   C('A7 转发成功回流源码', SRC.includes("if (res.statusCode >= 200 && res.statusCode < 300) { _pushHb = { at: Date.now(), ok: true, err: '', clients: _pushHb.clients }; }"));
 
+  // ── 网页全量语法闸（12-01 事故补网：v298 加灯漏一个括号致整块脚本崩、登录按钮全死，
+  //    而既有语法闸只覆盖其他页面文件——console.html 从此纳入本测试语法闸）──
+  {
+    let bad = '';
+    [...HTML.matchAll(/<script(?![^>]*src=)[^>]*>([\s\S]*?)<\/script>/gi)].forEach((x, i) => {
+      try { new Function(x[1]); } catch (e) { bad += 'script' + i + ':' + e.message + ' '; }
+    });
+    C('A8 console.html 内联脚本全量语法闸', !bad, bad);
+  }
+
   console.log(`\n[v298 pushlamp] ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log('FATAL ' + (e && e.stack || e)); process.exit(1); });
