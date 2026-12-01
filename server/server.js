@@ -6594,7 +6594,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
         // ㉖v92 车→RCS在途任务对象（sp/ep兜底：WMAS直建/队列已回收时路径仍可显示）+ 车→活动告警指纹（rcsCarAlarm 恢复即删，表里有=现役告警）
         const _runObjByCar = {}; for (const t of db.rcsRun || []) { const _cd = Number(t.car); if (_cd && !_runObjByCar[_cd]) _runObjByCar[_cd] = t; }
         const _alarmOf = (id) => { const r = (db.rcsCarAlarm || {})[id]; return r ? String(r.fp || '').slice(0, 46) : ''; };
-        const _qByWms = {}; for (const q of db.agvQueue || []) if (q.wmsTask && !['完成', '取消', '失败'].includes(q.state)) _qByWms[String(q.wmsTask).toUpperCase()] = q;
+        const _qByWms = {}; for (const q of db.agvQueue || []) { if (['完成', '取消', '失败'].includes(q.state)) continue; if (q.wmsTask) _qByWms[String(q.wmsTask).toUpperCase()] = q; if (q.taskNo) _qByWms[String(q.taskNo).toUpperCase()] = q; } // ㉖v297 补 taskNo 索引：transfer 只写 taskNo（=WMAS任务号=AGV-xxx，与RCS调度号同号），旧版只认 wmsTask → 地图货物标签查不到队列项、显示"货物未知"且方向错标
         const _partOf = (code) => { const cu = String(code || '').toUpperCase(); const led = (db.ledger || []).find((x) => String(x.c || '').toUpperCase() === cu); if (led) return { p: String(led.p || ''), q: Number(led.q) || 0 }; const sl = Object.values(db.scanlog || {}).find((x) => String(x.code || '').toUpperCase() === cu && !x.cx); return sl ? { p: String(sl.pn || ''), q: Number(sl.q) || 0 } : { p: '', q: 0 }; };
         const _dirTx = { outbound: '出库', inbound: '入库', insp: '检验下架', inspback: '检验归位', count: '盘点下架', countback: '盘点归位', transfer: '移库' };
 return send(res, 200, {
@@ -6918,7 +6918,7 @@ return send(res, 200, {
         for (const q of db.agvQueue || []) {
           if (q.state !== '到站') continue;
           const since = Number(q.updAt || q.at) || 0;
-          if (since && nowMs - since > staleMs) add('到站滞留', String(q.code || ''), q.station || '', 'AGV已到站台 ' + (q.station || '') + ' 超' + Math.round((nowMs - since) / 60000) + '分钟未交付闭环，疑似漏扫确认', 'mid');
+          if (since && nowMs - since > staleMs) add('到站滞留', String(q.code || ''), q.station || q.to || '', 'AGV已到站台 ' + (q.station || q.to || '') + ' 超' + Math.round((nowMs - since) / 60000) + '分钟未交付闭环，疑似漏扫确认', 'mid'); // ㉖v297 移库项无 station，提示词补 q.to
         }
         const order = { high: 0, mid: 1, low: 2 };
         ISS.sort((a, b) => (order[a.sev] - order[b.sev]) || String(a.type).localeCompare(String(b.type)));
@@ -7273,7 +7273,10 @@ return send(res, 200, {
           const code = String(q.code || '').toUpperCase();
           const rr = runBy[String(q.wmsTask || q.taskNo || '')] || null; // ㉖v94k 与 agvStage 同修：旧版拿容器号比RCS调度号永不命中→流水线全卡"AGV已接单"
           // ㉖v286 与 agvStage 同口径收紧（N26K280057 案）：站台5态只作佐证，须有卸放/到站证据；无证据降4交 rr 分支精判
-          const arrivedEv = q.state === '到站' || !!(rr && (rr.putAt || 0) > 0);
+          // ㉖v297 与 agvStage 同修：补 agvTasks 30天沉淀旁证（transfer 完成后 rcsRun 消失，旧版货到台仍卡2/4段）
+          const _snk = q.wmsTask || q.taskNo ? ((db.agvTasks || {})[String(q.wmsTask || q.taskNo)] || (db.agvTasks || {})[String(q.wmsTask || q.taskNo).toUpperCase()]) : null;
+          const _dstU2 = String(q.station || q.to || '').toUpperCase();
+          const arrivedEv = q.state === '到站' || !!(rr && (rr.putAt || 0) > 0) || !!(_snk && (_snk.fin || 0) > 0 && _dstU2 && String(_snk.ep || '').toUpperCase() === _dstU2);
           let stage;
           if (q.state === '排队') stage = 1;
           else if (stageOfCode[code] === 5 && arrivedEv) stage = 5;
@@ -7281,7 +7284,7 @@ return send(res, 200, {
           else if (rr && rr.pickAt) stage = 4;                          // RCS已叉出货架、还没落进站台状态
           else if (q.state === '下发中' || q.state === '已下发') stage = rr ? 3 : 2; // 任务在RCS=叉取中；未同步到=AGV已接单
           else stage = 2;
-          stages[stage - 1].push({ code, from: q.fromLoc || q.from || '', to: stnDisp(q.station || (rr ? (rr.ep || '') : '')), car: rr ? 'AGV' + String(rr.car || '').padStart(2, '0') : '', waitMs: Math.max(0, nowMs - (q.at || nowMs)), reqNo: q.reqNo || '', state: q.state, rush: !!q.rush, tr: ((q.trace || [])[0] || '') });
+          stages[stage - 1].push({ code, from: q.fromLoc || q.from || '', to: stnDisp(q.station || q.to || (rr ? (rr.ep || '') : '')), car: rr ? 'AGV' + String(rr.car || '').padStart(2, '0') : '', waitMs: Math.max(0, nowMs - (q.at || nowMs)), reqNo: q.reqNo || '', state: q.state, rush: !!q.rush, tr: ((q.trace || [])[0] || '') }); // ㉖v297 to 补 q.to 兜底（transfer 无 station，旧版目的地显示空白）
         }
         let bn = 0; stages.forEach((s, i) => { if (s.length > stages[bn].length) bn = i; });
         const names = ['排队待派', 'AGV已接单', '在架叉取中', '载货在途', '到站待清台', '压站滞留'];
@@ -11731,9 +11734,13 @@ function agvStage(q) {
   if (st === '取消') return -2;
   const code = String(q.code || '').toUpperCase();
   // ㉖v286 到站证据前置：队列 state=到站 或 RCS putAt>0（确已卸放）才算到站证据
+  // ㉖v297 移库到站证据补全：transfer 完成后即从 rcsRun 消失（rr=null）且 state 停在'已下发'→旧版货到台仍判2(AGV已接单)。
+  // 补 agvTasks 30天沉淀旁证：该任务 fin>0 且沉淀终点 ep=本项目的地（q.station 或 transfer 的 q.to）→ 卸放证据成立
   const _tn = String(q.wmsTask || q.taskNo || '');
   const rr = _tn ? (db.rcsRun || []).find((r) => String(r.no) === _tn || String(r.wms || '') === _tn) : null;
-  const arrivedEv = st === '到站' || !!(rr && (rr.putAt || 0) > 0);
+  const _sink = _tn ? ((db.agvTasks || {})[_tn] || (db.agvTasks || {})[_tn.toUpperCase()]) : null;
+  const _dstU = String(q.station || q.to || '').toUpperCase();
+  const arrivedEv = st === '到站' || !!(rr && (rr.putAt || 0) > 0) || !!(_sink && (_sink.fin || 0) > 0 && _dstU && String(_sink.ep || '').toUpperCase() === _dstU);
   let stc = 0;
   for (const v of Object.values(db.rcsStations || {})) { if (v.state === '有货' && (v.codes || []).some((c) => String(c).toUpperCase() === code)) { stc = arrivedEv ? 5 : 4; break; } } // ㉖v286 站台仅作佐证：有货+卸放证据=5，无证据=交后续 rr 分支精判（旧版无条件信站台记录，CK-09假占用把未执行任务强判到站）
   if (st === '到站') return 5;
@@ -12290,7 +12297,10 @@ async function agvDispatch(nowMs, runT) {
   const queue = db.agvQueue || [];
   // 回收：队列项对应任务已到站/已完成 → 状态跟随（到站后由"有货/催扫/清台"机制接管）
   for (const q of queue) {
-    const s = (db.rcsStations || {})[q.station];
+    // ㉖v297 移库到站修复：transfer 项无 station、目的地存 q.to（且11611会把实际送达台回写 q.to），
+    // 旧版只查 q.station → transfer 永不进'到站'态、也永不闭环完成。统一按 station||to 找站台快照
+    const _dst = String(q.station || q.to || '').toUpperCase();
+    const s = (db.rcsStations || {})[_dst] || (db.rcsStations || {})[q.station];
     const has = s && Array.isArray(s.codes) && s.codes.map((c) => String(c).toUpperCase()).includes(q.code);
     if (q.state === '下发中') {
       // 下发中超过5分钟无回执（进程中断/异常残留）→ 判失败可重试，防止永久封死该站台

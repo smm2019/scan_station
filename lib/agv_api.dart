@@ -657,8 +657,9 @@ class _AgvMonitorPageState extends State<AgvMonitorPage>
         final rt = AgvApi.taskRoute(t);
         for (final k in ["startPoint", "endPoint"]) {
           final v = (rt[k] ?? "").toString().toUpperCase();
-          if (v.isNotEmpty && !v.contains('-CK-'))
-            locs.add(v); // 站台非存储位，反查只会假报无货
+          // ㉖v297 站台位(-CK-)不再剔除：移库送达后服务器把账本改挂到台位（applyTransferLedger），
+          // 剔除终点就永远反查不到台上货；服务器账本本无台位行时查询落空，不会假报无货
+          if (v.isNotEmpty) locs.add(v);
         }
       }
       if (locs.isEmpty) return;
@@ -1046,7 +1047,8 @@ class _AgvMonitorPageState extends State<AgvMonitorPage>
       final stLoc = (!_stn(sp) && sp.isNotEmpty)
           ? sp
           : ((!_stn(ep) && ep.isNotEmpty) ? ep : "");
-      final cargo = _cargo[stLoc];
+      // ㉖v297 移库送达后账本改挂在终点台位：按存储位(sp)查空时回退查终点(ep)
+      final cargo = _cargo[stLoc] ?? (ep.isNotEmpty ? _cargo[ep] : null);
       final isCharge = rt["taskType"]?.toString() == "CHARGE" ||
           "${t["taskType"] ?? ""}" == "CHARGE";
       // 调度号为UUID = 车辆自主导航任务（回待命点/去充电），非业务搬运；业务任务调度号是LL单号
@@ -1197,8 +1199,9 @@ class _AgvMonitorPageState extends State<AgvMonitorPage>
                             fontSize: 13,
                             fontFamily: "monospace",
                             fontWeight: FontWeight.w600)),
+                    // ㉖v297 stage 数字→文字（与服务器 agvStage 口径同源）：旧版裸数字现场看不懂"2/4"是什么意思
                     subtitle: Text(
-                        "${q["state"] ?? ""}${q["stage"] != null ? " · ${q["stage"]}" : ""} · ${(q["by"] ?? "").toString()}发起",
+                        "${q["state"] ?? ""}${q["stage"] is num ? " · " + ({0: "完成", 1: "排队待派", 2: "AGV已接单", 3: "在架叉取中", 4: "载货在途", 5: "到站待清台", 6: "压站滞留", -1: "失败", -2: "取消"}[(q["stage"] as num).toInt()] ?? "阶段${q["stage"]}") : ""} · ${(q["by"] ?? "").toString()}发起",
                         style: const TextStyle(
                             fontSize: 11.5,
                             color: Colors.deepOrange,
