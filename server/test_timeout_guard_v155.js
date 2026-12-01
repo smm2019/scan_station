@@ -26,8 +26,12 @@ function extract(startMark, opts) {
   throw new Error('配对失败: ' + startMark);
 }
 const WD = extract('async function dispatchWatchdog(nowMs) {');
+// ㉖v297 锚点同步：回收循环首部被移库修复改写（新增 _dst 站台查找行），旧逐字锚点失效会直接 throw
+// 改为"先定位 v297 新行，再回退到 for 循环起点"，新旧两种形态都能抽出完整循环节
+const RC_V297 = "    const _dst = String(q.station || q.to || '').toUpperCase();";
+const _rcHint = SRC.indexOf(RC_V297);
 const RC_MARK = '  for (const q of queue) {\n    const s = (db.rcsStations || {})[q.station];';
-const rcI = SRC.indexOf(RC_MARK);
+const rcI = _rcHint >= 0 ? SRC.lastIndexOf('  for (const q of queue) {', _rcHint) : SRC.indexOf(RC_MARK);
 if (rcI < 0) throw new Error('回收循环未找到');
 let depth = 0, rcE = -1;
 for (let j = rcI; j < SRC.length; j++) {
