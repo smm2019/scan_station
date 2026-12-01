@@ -1158,6 +1158,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
   String _needDate = ""; // 第3档 期望到货日期 yyyy-MM-dd
   bool _rush = false; // 急料：AGV优先排队+到站5分钟催扫广播
   final List<String> _order = []; // v55 已选物料行序（靠前=加急，入队按此序）
+  final Map<String, int> _tplQty = {}; // ㉖v300 模板载入的建议框数（零件号→框）：输入框灰字提示用，不再自动入选
   final Set<String> _rushLines = {}; // v55 行级急料开关
   List<Map> _freq = []; // ㉖v62 常领清单（近60天本人聚合，服务端排序）
   List<Map> _tpls = []; // v62 产线模板（私有+共享）
@@ -2153,11 +2154,14 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
       if (pr.readyBoxes <= 0 && pr.recvBoxes > 0)
         recv.add({"pn": pn, "nm": (it["itemName"]?.toString().isNotEmpty ?? false) ? it["itemName"].toString() : pr.itemName, "rb": pr.recvBoxes});
       if (_order.contains(pn)) continue;
-      _qtyCtrl[pn] = TextEditingController(text: "$q");
-      _syncChosen(pn);
+      // ㉖v300 模板载入改"按需填框"（用户拍板）：旧版载入即整单自动入选（无qty还静默补1框），
+      // 物料员顺子一点提交=模板全量下单。现输入框留空、模板量只做灰字提示，填了框数的行才进单。
+      _qtyCtrl[pn] = TextEditingController();
+      final qb = (it["qty"] as num?)?.toInt() ?? 0;
+      if (qb > 0) _tplQty[pn] = qb;
     }
     setState(() {});
-    _toast("已载入「${t["name"]}」，调整后可点下方「存为产线模板」存成自己的", err: false);
+    _toast("已载入「${t["name"]}」——要哪个就在框数里填数量，没填的不会下单", err: false);
     if (miss.isNotEmpty || recv.isNotEmpty)
       _showShortShareSheet(t["name"].toString(), miss, recv);
   }
@@ -2243,10 +2247,12 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                       if (pr.readyBoxes <= 0 && pr.recvBoxes > 0)
                         recv.add({"pn": pn, "nm": (it["itemName"]?.toString().isNotEmpty ?? false) ? it["itemName"].toString() : pr.itemName, "rb": pr.recvBoxes});
                       if (_order.contains(pn)) continue;
-                      _qtyCtrl[pn] = TextEditingController(text: "$q");
-                      _syncChosen(pn);
+                      // ㉖v300 同 _forkTpl：载入只给清单，框数留空由物料员按需填（填了才入选）
+                      _qtyCtrl[pn] = TextEditingController();
+                      final qb = (it["qty"] as num?)?.toInt() ?? 0;
+                      if (qb > 0) _tplQty[pn] = qb;
                     }
-                    setState(() {}); // 缺料行照旧不进单，其余照常载入
+                    setState(() {}); // 缺料行照旧不进单，其余载入后按需填框
                     AuthApi.tplUse(t["id"].toString());
                     final tn = t["name"].toString();
                     if (miss.isEmpty && recv.isEmpty) {
@@ -3020,12 +3026,16 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                         () => TextEditingController()),
                                     keyboardType: TextInputType.number,
                                     textAlign: TextAlign.center,
-                                    decoration: const InputDecoration(
-                                        hintText: "框数",
+                                    decoration: InputDecoration(
+                                        // ㉖v300 模板载入行：灰字提示模板建议框数（一填就盖掉提示），
+                                        // 未填的行不进单——替代旧版"载入即全量入选"的误下单
+                                        hintText: _tplQty[p.partNo] != null
+                                            ? "模板${_tplQty[p.partNo]}框"
+                                            : "框数",
                                         isDense: true,
-                                        contentPadding: EdgeInsets.symmetric(
+                                        contentPadding: const EdgeInsets.symmetric(
                                             horizontal: 2, vertical: 8),
-                                        border: OutlineInputBorder()),
+                                        border: const OutlineInputBorder()),
                                     onChanged: (_) {
                                       setState(() => _syncChosen(
                                           p.partNo)); // v55 填数即入选/清空即除名

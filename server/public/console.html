@@ -264,9 +264,13 @@ async function nTplPreload(){try{const j=await api('/api/req-templates');window.
 function nTplLoad(){const s=document.getElementById('ntpl_sel');const t=(window._nTpls||[]).find(x=>x.id===s.value);
  if(!t){T('请先选择一个模板');return}
  const box=document.getElementById('nitems');box.innerHTML='';
- (t.items||[]).forEach(it=>{box.insertAdjacentHTML('beforeend',window._nrowTpl());const r=box.lastElementChild;
-  r.querySelector('.npn').value=it.partNo||'';r.querySelector('.nnm').value=it.itemName||'';r.querySelector('.nqty').value=it.qty||'';
-  try{nrowHint(r.querySelector('.nqty'))}catch(_){}});
+ (t.items||[]).forEach(it=>{box.insertAdjacentHTML('beforeend',window._nrowTpl());const r=box.lastElementChild;const qb=Number(it.qty)||0;
+  r.querySelector('.npn').value=it.partNo||'';r.querySelector('.nnm').value=it.itemName||'';
+  // ㉖v300 模板载入改"按需填框"（用户拍板）：框数留空（旧版自动填模板量并默认提交全量），
+  // 框数框占位符+下方灰字提示"模板建议N框"，物料员要哪个填哪个，没填的行提交时自动剔除
+  const qi=r.querySelector('.nqty');qi.value='';if(qb>0)qi.placeholder='模板'+qb+'框';
+  try{nrowHint(qi);if(qb>0){const h=r.querySelector('.nhint');if(h&&!h.innerHTML.trim())h.innerHTML='<span style="color:var(--sub)">模板建议 '+qb+' 框 · 要就在左侧填数，不填不下单</span>'}}catch(_){}
+ }); // ㉖v300b forEach 收尾（第二次编辑曾误吞此收尾=与登录事故同类错，语法闸当场拦下）
  if(!(t.items||[]).length)box.innerHTML=window._nrowTpl()+window._nrowTpl();
  api('/api/req-templates/'+t.id+'/use',{method:'POST'}).catch(()=>{}); // 使用计数（与 PDA 载入同口径）
  T(`已载入「${t.name}」${(t.items||[]).length} 行，请核对框数后提交`,1);}

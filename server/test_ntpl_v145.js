@@ -34,7 +34,7 @@ function grabFn(name) {
   return null;
 }
 function mkRow(pn, nm, q) { // mock 一行 DOM
-  const els = { '.npn': { value: pn }, '.nnm': { value: nm }, '.nqty': { value: q } };
+  const els = { '.npn': { value: pn }, '.nnm': { value: nm }, '.nqty': { value: q }, '.nhint': { innerHTML: '' } };
   return { querySelector: (s) => els[s] };
 }
 function mkBox(rows) { const box = { innerHTML: '', _rows: [], lastElementChild: null, insertAdjacentHTML(pos, h) { const r = mkRow('', '', ''); this._rows.push(r); this.lastElementChild = r; }, querySelector: (s) => s === '.nrow' ? this._rows : null }; return box; }
@@ -93,7 +93,8 @@ function mkDoc(rows, box, selVal, sharedChecked) {
       ctx.window._nTpls = [{ id: 'rt_9', name: '日常料', items: [{ partNo: 'P1', itemName: '件一', qty: 4 }, { partNo: 'P2', itemName: '件二', qty: 1 }], shared: true }];
       selVal = 'rt_9'; box = mkBox();
       await vm.runInContext('__load()', ctx);
-      chk('C1 按模板行数重建并回填三值', [box._rows.length, box._rows[0].querySelector('.npn').value, box._rows[0].querySelector('.nqty').value, box._rows[1].querySelector('.nnm').value], [2, 'P1', 4, '件二']);
+      chk('C1 按模板行数重建：号/名回填、框数留空只挂占位提示（㉖v300 按需填框）', [box._rows.length, box._rows[0].querySelector('.npn').value, box._rows[0].querySelector('.nqty').value, box._rows[0].querySelector('.nqty').placeholder, box._rows[1].querySelector('.nnm').value], [2, 'P1', '', '模板4框', '件二']);
+      chkT('C1b 行下灰字带"模板建议 4 框"（不填不下单口径）', /模板建议 4 框/.test(box._rows[0].querySelector('.nhint').innerHTML), box._rows[0].querySelector('.nhint').innerHTML.slice(0, 80));
       chk('C2 载入上报 use 计数', apiLog.some((a) => a[0] === '/api/req-templates/rt_9/use' && a[1] === 'POST'), true);
       selVal = 'nope'; box = mkBox();
       await vm.runInContext('__load()', ctx);
