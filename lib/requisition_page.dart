@@ -462,6 +462,11 @@ class _RequisitionPageState extends State<RequisitionPage>
     }
     if (!mounted) return;
     // 从库存选零件号下单：多行 items；prefill=再来一单（原单零件号+数量带入，可改）
+    // ㉖v299 建单点击先强制对齐服务器账本（实锤：别台 13 分钟前登记的零件本机本地账没有，
+    // computeStock 只算本机数据→弹层搜不到；回库存页进页强拉后才能搜到。建单前对齐=与库存页同口径，
+    // ledgerPullMerge 单飞+在飞去重内部自带，不会连环打服务器）
+    await ledgerPullMerge(force: true);
+    if (!mounted) return;
     final agg = await computeStock();
     if (!mounted) return;
     final parts = agg.parts.values.where((p) => p.inStockQty > 0).toList()
