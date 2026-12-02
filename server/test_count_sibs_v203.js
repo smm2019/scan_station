@@ -70,7 +70,7 @@ const post = async (p2, tk, body) => { const r = await fetch(BASE + p2, { method
 const getj = async (p2, tk) => { const r = await fetch(BASE + p2, { headers: tk ? { Authorization: "Bearer " + tk } : {} }); return { status: r.status, json: await r.json().catch(() => ({})) }; };
 
 (async () => {
-  const srv = cp.spawn(process.execPath, [path.join(__dirname, "server.js")], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DATA_DIR: TDIR }, stdio: ["ignore", "pipe", "pipe"] });
+  const srv = cp.spawn(process.execPath, [path.join(__dirname, "server.js")], { env: { SELFTEST_NO_LIVE: '1', SELFTEST_NO_SHGATE: '1', ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DATA_DIR: TDIR }, stdio: ["ignore", "pipe", "pipe"] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + "/api/health")).ok; } catch (_) {} }
   if (!up) { console.log("❌ 实例未就绪"); srv.kill(); process.exit(1); }
   let out = ""; srv.stdout.on("data", (d) => { out += d; }); srv.stderr.on("data", (d) => { out += d; });
@@ -94,11 +94,16 @@ const getj = async (p2, tk) => { const r = await fetch(BASE + p2, { headers: tk 
     const m1 = await post("/api/count/scan", tk, { id: "cnt_main", barcode: SIB_A, mesQty: 100 });
     C("★★★ 扫主标签 MES100 核对相符（按本标签账面 100，不再误比全托 200）", m1.json.ok === true && m1.json.match === true && m1.json.qtyOk === true, `match=${m1.json.match} qtyOk=${m1.json.qtyOk}`);
 
-    // ④ 事故复刻：扫兄弟标签必须核对通过 + 留痕（工单实况走 GET list 端点读，不读被内存托管的文件）
+    // ④ 事故复刻：扫兄弟标签不再判 wrongBox（v303 语义升级：整托须扫齐全部标签才转已核对，
+    //   扫第一张=部分完成 partial=true 保持 atStation；继续扫齐另一张才 scanned）
     const m2 = await post("/api/count/scan", tk, { id: "cnt_sib", barcode: SIB_B, mesQty: 100 });
     const rl = await getj("/api/count/list?all=1", tk);
     const recSib = (((rl.json || {}).list) || []).find((x) => x.id === "cnt_sib") || {};
-    C("★★★ 扫兄弟标签不再判 wrongBox（截图事故单场景已修复）", m2.json.ok === true && m2.json.match === true && recSib.state === "scanned", `state=${recSib.state} diff=${JSON.stringify(recSib.diff)}`);
+    C("★★★ 扫兄弟标签不再判 wrongBox 且=部分完成（v303 整托全扫闸：保持 atStation 等扫齐）", m2.json.ok === true && m2.json.match === true && m2.json.partial === true && recSib.state === "atStation", `partial=${m2.json.partial} state=${recSib.state}`);
+    const m2b = await post("/api/count/scan", tk, { id: "cnt_sib", barcode: SIB_A, mesQty: 100 });
+    const rl2b = await getj("/api/count/list?all=1", tk);
+    const recSib2 = (((rl2b.json || {}).list) || []).find((x) => x.id === "cnt_sib") || {};
+    C("★★★ 扫齐全部标签后才转 scanned（v303 整托=一次搬运·全标签核对）", m2b.json.ok === true && m2b.json.partial !== true && recSib2.state === "scanned", `partial=${m2b.json.partial} state=${recSib2.state}`);
     C("★★ 兄弟标签核对留痕 scannedLabel，事后可追溯", recSib.scannedLabel === SIB_B, `scannedLabel=${recSib.scannedLabel}`);
     C("④b 兄弟标签归位落点仍钉死原格（sibs 不影响 from）", recSib.from === "NB02-A-11-1F", `from=${recSib.from}`);
 

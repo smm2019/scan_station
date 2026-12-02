@@ -637,6 +637,36 @@ const _saveStat = { ring: [], max: 0, avg: 0, n: 0, blockRing: [], blockMax: 0, 
 // ①事件循环延迟：单线程被同步长任务（全表扫描/大JSON序列化）阻塞时定时器排队→lag 即"卡"的直接量化
 let _lag = { cur: 0, max: 0, over: 0 };
 setInterval(() => { const t = Date.now(); setTimeout(() => { const d = Date.now() - t - 50; _lag.cur = d; if (d > _lag.max) _lag.max = d; if (d > 200) _lag.over++; }, 50); }, 2000).unref();
+// ㉖v302 事件循环延迟·分位数血压计（用户需求："卡"要留下可回看的证据曲线，不再靠现场复现）：
+// 原生 monitorEventLoopDelay 直方图与 _lag 老探针互补——_lag 管"当下+开机累计超时次数"（v98/v108/v111R6
+// 消费方原样保留），直方图管"分位数+分钟级曲线"。每30秒采一拍入120桶环形曲线（=最近1小时窗），
+// p50/p99/max 毫秒化；整环每5分钟+退出时持久化 perfCurve.json（重启不丢，"昨天下午卡过"有据可查）；
+// 归因：落盘主线程阻塞>150ms 盖时间戳，采样拍上"当前延迟>200ms 且 3.5 秒内有过大阻塞"记落盘归因，
+// 其余记"其他同步任务"归因。所有读写全程 try/catch 静默，任何故障都不许伤业务。
+const _perf = { h: null, curve: [], pov: 0, attrSave: 0, attrOther: 0, peak: 0, peakAt: 0, lastW: 0, bigSave: { at: 0, n: 0, ms: 0 } };
+try { const { monitorEventLoopDelay } = require('perf_hooks'); _perf.h = monitorEventLoopDelay({ resolution: 20 }); _perf.h.enable(); } catch (_) {} // 老运行时无此API=曲线缺席，_lag 照常工作
+const PERF_FILE = path.join(DATA_DIR, 'perfCurve.json');
+try { const _pc = JSON.parse(fs.readFileSync(PERF_FILE, 'utf8')); if (Array.isArray(_pc.curve) && _pc.curve.length) { _perf.curve = _pc.curve.slice(-120); _perf.pov = Number(_pc.pov) || 0; _perf.attrSave = Number(_pc.attrSave) || 0; _perf.attrOther = Number(_pc.attrOther) || 0; _perf.peak = Number(_pc.peak) || 0; _perf.peakAt = Number(_pc.peakAt) || 0; } } catch (_) {} // 启动读回历史（无/坏=空环起步，如实）
+function perfTick() {
+  try {
+    const h = _perf.h; const mx = h ? h.max / 1e6 : _lag.cur;
+    const p50 = h ? h.percentile(50) / 1e6 : 0, p99 = h ? h.percentile(99) / 1e6 : 0;
+    const bs = _perf.bigSave, w = bs.n - _perf.lastW; _perf.lastW = bs.n;
+    if (_lag.cur > 200) { _perf.pov++; if (bs.at && Date.now() - bs.at < 3500) _perf.attrSave++; else _perf.attrOther++; }
+    const m = Math.round(Math.max(mx, p99));
+    if (m > _perf.peak) { _perf.peak = m; _perf.peakAt = Date.now(); }
+    _perf.curve.push({ at: Date.now(), p50: Math.round(p50), p99: Math.round(p99), mx: Math.round(mx), w });
+    if (_perf.curve.length > 120) _perf.curve.shift();
+    if (h) h.reset();
+  } catch (_) {}
+}
+if (_perf.h) setInterval(perfTick, 30000).unref(); // 30秒一拍（首拍在30秒后，之前 n=0 如实显示"尚无样本"）
+function perfPersist() { if (!_perf.curve.length) return; _perf.wroteAt = Date.now(); try { fs.writeFileSync(PERF_FILE + '.tmp', JSON.stringify({ at: Date.now(), curve: _perf.curve, pov: _perf.pov, attrSave: _perf.attrSave, attrOther: _perf.attrOther, peak: _perf.peak, peakAt: _perf.peakAt })); fs.renameSync(PERF_FILE + '.tmp', PERF_FILE); } catch (_) {} } // 14KB级小文件同步写，HDD上毫秒级可忽略。★空环绝不落盘：否则刚启动就崩/退的进程拿空环把上一轮小时曲线冲掉——"重启不丢"当场失效（v302 自测 P9/P14 实锤此坑）
+if (_perf.h) setInterval(perfPersist, 300000).unref(); // 5分钟一存
+function perfPersistQ() { if (!_perf.curve.length) return; if (Date.now() - (_perf.wroteAt || 0) < 30000) return; perfPersist() } // 导出时顺手留存（空环跳过+30秒节流）：运维拉曲线的当下正是最关键的一段数据，顺手存一份，崩溃/重启也能回看
+process.on('exit', perfPersist); // 退出补存：测试/重启场景曲线不丢（同步小写，exit 钩子合法）
+try { process.on('SIGTERM', () => { try { perfPersist(); } catch (_) {} process.exit(0); }); } catch (_) {} // ㉖v302 看门狗/nssm 停止=SIGTERM：默认直接杀进程不跑 exit 钩子=曲线必丢；注册后先存曲线再退（对 db 无额外影响——默认行为本来就是立即死，这里只会多存不多丢）
+function perfSummary() { const c = _perf.curve; let pk = 0, pkAt = 0, wSum = 0; for (const x of c) { const v = Math.max(Number(x.mx) || 0, Number(x.p99) || 0); if (v > pk) { pk = v; pkAt = x.at } wSum += Number(x.w) || 0; } return { n: c.length, winMin: Math.round(c.length / 2), pk, pkAt, wSum, pov: _perf.pov, attrSave: _perf.attrSave, attrOther: _perf.attrOther, peak: _perf.peak, peakAt: _perf.peakAt }; } // 摘要口径（health/面板/快照共用）：winMin=曲线覆盖分钟数，pk=窗内最坏拍，wSum=窗内大阻塞落盘次数
 // ②接口耗时统计：按路径记近200次的 max/p95/avg（send 处打点），健康面板可看"哪个接口慢"
 const _apiStat = {}; // path → {ring:[], n, max}
 function apiStatMark(p, ms) {
@@ -672,7 +702,8 @@ function _serializeDb(db) { // 加密暂换→序列化→还原（主线程同�
   let _data; try { _data = JSON.stringify(db); } finally { for (const it of _sv) it[0][it[1]] = it[2]; }
   return _data;
 }
-function _statSave(totalMs, blockMs) { try { _saveStat.ring.push(totalMs); if (_saveStat.ring.length > 50) _saveStat.ring.shift(); _saveStat.blockRing.push(blockMs); if (_saveStat.blockRing.length > 50) _saveStat.blockRing.shift(); _saveStat.n++; _saveStat.max = Math.max.apply(null, _saveStat.ring); _saveStat.avg = Math.round(_saveStat.ring.reduce((a, b) => a + b, 0) / _saveStat.ring.length); _saveStat.blockMax = Math.max.apply(null, _saveStat.blockRing); _saveStat.blockAvg = Math.round(_saveStat.blockRing.reduce((a, b) => a + b, 0) / _saveStat.blockRing.length); } catch (_) {} }
+function _statSave(totalMs, blockMs) { try { if (blockMs > 150) { _perf.bigSave.at = Date.now(); _perf.bigSave.n++; _perf.bigSave.ms = blockMs } // ㉖v302 大阻塞落盘盖戳：延迟曲线的落盘归因依据（阈值150=序列化地板34ms的4倍余量，正常异步写不会误盖）
+  _saveStat.ring.push(totalMs); if (_saveStat.ring.length > 50) _saveStat.ring.shift(); _saveStat.blockRing.push(blockMs); if (_saveStat.blockRing.length > 50) _saveStat.blockRing.shift(); _saveStat.n++; _saveStat.max = Math.max.apply(null, _saveStat.ring); _saveStat.avg = Math.round(_saveStat.ring.reduce((a, b) => a + b, 0) / _saveStat.ring.length); _saveStat.blockMax = Math.max.apply(null, _saveStat.blockRing); _saveStat.blockAvg = Math.round(_saveStat.blockRing.reduce((a, b) => a + b, 0) / _saveStat.blockRing.length); } catch (_) {} }
 function saveDb(db) { // ㉖v111 同步落盘（退出/备份/启动路径专用）：主线程全程阻塞，断电四步完整
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const _t0 = Date.now();
@@ -5618,7 +5649,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
     //   codeSha=启动时冻结的自身哈希；codeMismatch=已判好的"改了代码没重启"布尔旗，
     //   运维不必再心算 sha 是否相同。见顶部 codeFingerprint/codeMismatch。
     if (req.method === 'GET' && p === '/api/health') {
-      return send(res, 200, { ok: true, uptime: Math.round(process.uptime()), serverTime: new Date().toISOString(), memMB: Math.round(process.memoryUsage().rss / 1048576), code: Object.assign({ startedAt: new Date(SERVER_STARTED_AT).toISOString() }, CODE_FP, codeMismatch(Date.now())), netmap: { lands: Object.keys(NetMap.lands).length, edges: Object.keys(NetMap.adj).length, ready: NetMap.ready(), builtAgo: NetMap.builtAt ? Math.round((Date.now() - NetMap.builtAt) / 1000) : -1 }, counts: { reqs: (db.requisitions || []).length, scanlog: Object.keys(db.scanlog || {}).length, outbound: Object.keys(db.outbound || {}).length, queue: (db.agvQueue || []).filter((q) => q.state === '排队').length, sessions: Object.keys(db.sessions || {}).length }, invariant: db.lastInvariantCheck ? Object.assign({ ageSec: Math.round((Date.now() - db.lastInvariantCheck.at) / 1000) }, db.lastInvariantCheck) : null, boot: bootInfo() }); // ㉖v172 哨兵在岗可观测：最近一次账实自检的时刻/距今/命中数（null=启动未满14秒尚未首跑）；㉖v283 boot=启动就绪状态机（只增字段，ok/uptime/netmap/counts/invariant 原样保留，不破坏 PDA 失联检测与网页健康分）
+      return send(res, 200, { ok: true, uptime: Math.round(process.uptime()), serverTime: new Date().toISOString(), memMB: Math.round(process.memoryUsage().rss / 1048576), code: Object.assign({ startedAt: new Date(SERVER_STARTED_AT).toISOString() }, CODE_FP, codeMismatch(Date.now())), netmap: { lands: Object.keys(NetMap.lands).length, edges: Object.keys(NetMap.adj).length, ready: NetMap.ready(), builtAgo: NetMap.builtAt ? Math.round((Date.now() - NetMap.builtAt) / 1000) : -1 }, counts: { reqs: (db.requisitions || []).length, scanlog: Object.keys(db.scanlog || {}).length, outbound: Object.keys(db.outbound || {}).length, queue: (db.agvQueue || []).filter((q) => q.state === '排队').length, sessions: Object.keys(db.sessions || {}).length }, invariant: db.lastInvariantCheck ? Object.assign({ ageSec: Math.round((Date.now() - db.lastInvariantCheck.at) / 1000) }, db.lastInvariantCheck) : null, boot: bootInfo(), perf: perfSummary() }); // ㉖v172 哨兵在岗可观测：最近一次账实自检的时刻/距今/命中数（null=启动未满14秒尚未首跑）；㉖v283 boot=启动就绪状态机（只增字段，ok/uptime/netmap/counts/invariant 原样保留，不破坏 PDA 失联检测与网页健康分）；㉖v302 perf=事件循环延迟曲线摘要（只增字段；原始逐拍曲线走 /api/admin/perfcurve）
     }
     // ---- ㉖v108 看门狗探测端点：无鉴权轻量应答，返回循环心跳年龄（外部计划任务据此判"进程活着但假死"并自动重启服务） ----
     if (req.method === 'GET' && p === '/api/health-ping') {
@@ -8960,8 +8991,14 @@ return send(res, 200, {
         const out = []; // 逐框结果：成功进 list，失败带原因回传（现场要看得见为什么没发出去）
         const okList = [];
         const mergedOut = []; // 同托合并计数（回执合并去重）
+        // ㉖v303 同批兄弟码闸门（12-02 0823 现场实锤：整托 2 标签同批发起→2 张工单 2 台车，v203 合并闸
+        //   只查【已入库】工单，同批 reqCodes 各自建单时对方尚未入库=漏网）。本批先建单者把整托兄弟码
+        //   收编进此表，后到的同托标签走 covered 幂等归入同一张单。
+        const okSibs = {};
         for (const code of reqCodes) {
           const sibs = boxSibsOf(code);
+          const _pre = okSibs[code];
+          if (_pre) { out.push({ code, ok: true, id: _pre.id, src: 'covered', msg: '该标签已在同托工单 ' + _pre.code + ' 内（整托一单，无需重复发起）' }); continue; }
           const active = (db.counts || []).find((q) => !['done', 'canceled'].includes(q.state) && (String(q.code).toUpperCase() === code || (q.sibs || []).some((sc) => String(sc).toUpperCase() === code)));
           if (active) {
             // 整托一单：AGV 一次叉走整托，同托任一标签发起都归到同一张工单
@@ -8994,6 +9031,7 @@ return send(res, 200, {
             mk = { from: l0, part: String(rows[0].p || ''), nm: String(rows[0].n || ''), f: String(rows[0].f || ''), qty: rows.reduce((s, x) => s + (Number(x.q) || 0), 0), ageDays: Math.floor((Date.now() - t0) / 864e5), src: 'pick', sibs: boxSibsOf(code) }; // 候选缺失兜底路径同样带兄弟码
           }
           const rec = { id: newId('cnt'), sid: '', code, from: mk.from, part: mk.part, nm: mk.nm, f: mk.f, qty: mk.qty, ageDays: mk.ageDays, state: 'pending', station: '', uid: u.id, by: u.name, at: Date.now(), updAt: Date.now(), taskNo: '', taskNo2: '', outQueued: 0, backQueued: 0, diff: null, src: mk.src, sibs: (mk.sibs && mk.sibs.length ? mk.sibs : [code]).filter((v, i2, a2) => a2.indexOf(v) === i2), pickBatch };
+          for (const sb of rec.sibs) if (!okSibs[sb]) okSibs[sb] = rec; // ㉖v303 同批兄弟码收编（先建单者赢）
           okList.push(rec);
         }
         let picked = [], cTotal = cands.length;
@@ -9053,6 +9091,7 @@ return send(res, 200, {
           const bk = boxKeyOf(anchor);
           return [...new Set((db.ledger || []).filter((x) => boxKeyOf(x) === bk && String(x.c || '')).map((x) => String(x.c).toUpperCase()))];
         })();
+        if (!(Array.isArray(rec.sibs) && rec.sibs.length)) rec.sibs = _sibs.map((s) => String(s).toUpperCase()); // ㉖v303 旧单回补：账本回退算出的兄弟集写回工单，前端轮询即见全标签（全扫闸对存量单同样成立）
         const _sibHit = _sibs.map((s) => String(s).toUpperCase()).includes(code);
         if (!_sibHit) { // 串位实锤：站台上的框整托都不属于本单
           const other = (db.ledger || []).find((x) => String(x.c || '').toUpperCase() === code);
@@ -9067,11 +9106,29 @@ return send(res, 200, {
         const mesQ = b.mesQty === undefined || b.mesQty === null || b.mesQty === '' || Number(b.mesQty) < 0 ? null : Number(b.mesQty);
         const _cmpQ = _scannedBookQ > 0 ? _scannedBookQ : rec.qty; // 扫到码已消账查不到→回退整托合计
         const qtyOk = mesQ === null ? null : (mesQ === _cmpQ);
+        // ㉖v303 整托全标签核对闭环（12-02 0823 现场实锤：AGV 一趟叉整托，台上一扫任一标签整单就转
+        //   已核对→另一标签根本没验就归位回架=盘了个寂寞）。整托=一次搬运、【全标签】核对：逐码留痕
+        //   scanLog（每码单独比"该码账面 vs MES 实数"），兄弟集全部扫过才转 scanned；未扫齐保持 atStation
+        //   可继续扫，归位闸天然锁死（/count/return 只认 scanned/mismatch，扫不全发不了归位）。
+        //   单标签托第一次扫即扫齐=与旧行为逐字一致（v123/v123d 等夹具全为单标签，回归零影响）。
+        const _sibUp = _sibs.map((s) => String(s).toUpperCase());
+        const _log = (Array.isArray(rec.scanLog) ? rec.scanLog : []).filter((e) => e && String(e.c || '').toUpperCase() !== code);
+        _log.push({ c: code, q: _cmpQ, m: mesQ, at: Date.now(), by: u.name });
+        rec.scanLog = _log;
+        const _miss = _sibUp.filter((s) => !_log.some((e) => String(e.c || '').toUpperCase() === s));
+        if (code !== String(rec.code).toUpperCase() && !rec.scannedLabel) rec.scannedLabel = code; // 整托非主标签核对应留痕（首个）
+        const _qtyBad = _log.find((e) => e.m !== null && e.m !== undefined && Number(e.m) >= 0 && Number(e.m) !== Number(e.q));
+        if (_miss.length) { // 未扫齐：保持 atStation，逐码不符即时暴露（diff 记首个不符标签），进度回传引导继续扫
+          rec.updAt = Date.now();
+          rec.diff = _qtyBad ? { kind: 'qty', expect: _qtyBad.q, actual: _qtyBad.m, label: String(_qtyBad.c).toUpperCase(), at: Date.now(), by: u.name } : null;
+          save(); pushOps(u, '盘点核对(整托部分)', code, `整托 ${_sibUp.length - _miss.length}/${_sibUp.length} 尚缺 ${_miss.join('、')}` + (qtyOk === false ? ' 本标签数量不符' : ''));
+          return send(res, 200, { ok: true, rec, match: true, qtyOk, mesQ, partial: true, need: _miss, scannedN: _sibUp.length - _miss.length, totalN: _sibUp.length, msg: `本标签相符（账面 ${_cmpQ} 件）——整托共 ${_sibUp.length} 个标签，还差 ${_miss.join('、')}，请逐个扫完再归位` });
+        }
         rec.state = 'scanned'; rec.scanAt = Date.now(); rec.updAt = Date.now(); rec.notified = false;
-        rec.scannedLabel = code !== String(rec.code).toUpperCase() ? code : ''; // 整托非主标签核对应留痕
-        rec.diff = qtyOk === false ? { kind: 'qty', expect: _cmpQ, actual: mesQ, label: code, at: Date.now(), by: u.name } : null;
-        save(); pushOps(u, '盘点核对', code, rec.from + (code !== String(rec.code).toUpperCase() ? '（整托标签 ' + code + '，本单主标签 ' + rec.code + '）' : '') + (qtyOk === null ? '（未传MES实数，仅核标签）' : qtyOk ? ' 数量相符' : ' 数量不符：账' + _cmpQ + '/实' + mesQ));
-        return send(res, 200, { ok: true, rec, match: true, qtyOk, mesQ, msg: qtyOk === null ? ('标签相符' + (rec.scannedLabel ? '（整托多标签，扫的是 ' + code + '）' : '') + '；未传 MES 实数，按标签相符处理') : qtyOk ? '核对相符（本标签账面 ' + _cmpQ + ' 件），请点归位回 ' + rec.from : '标签相符但数量不符：账 ' + _cmpQ + ' / 实 ' + mesQ + '，请先走修正再归位' });
+        rec.diff = _qtyBad ? { kind: 'qty', expect: _qtyBad.q, actual: _qtyBad.m, label: String(_qtyBad.c).toUpperCase(), at: Date.now(), by: u.name } : null;
+        const allQtyOk = _qtyBad ? false : (_log.every((e) => e.m === null || e.m === undefined) ? null : true);
+        save(); pushOps(u, '盘点核对', code, rec.from + (_sibUp.length > 1 ? `（整托 ${_sibUp.length} 标签全扫齐${rec.scannedLabel ? '，含非主标签 ' + rec.scannedLabel : ''}）` : '') + (allQtyOk === null ? '（未传MES实数，仅核标签）' : allQtyOk ? ' 数量相符' : ' 数量不符：账' + _qtyBad.q + '/实' + _qtyBad.m));
+        return send(res, 200, { ok: true, rec, match: true, qtyOk: allQtyOk, mesQ, msg: allQtyOk === null ? ('标签相符' + (rec.scannedLabel ? '（整托多标签，扫的是 ' + code + '）' : '') + '；未传 MES 实数，按标签相符处理') : allQtyOk ? '核对相符（整托 ' + _sibUp.length + ' 标签全部扫齐' + (_sibUp.length > 1 ? '，账面合计 ' + _log.reduce((s, e) => s + (Number(e.q) || 0), 0) : '，本标签账面 ' + _cmpQ + ' 件') + '），请点归位回 ' + rec.from : '标签相符但数量不符：账 ' + _qtyBad.q + ' / 实 ' + _qtyBad.m + '（标签 ' + String(_qtyBad.c).toUpperCase() + '），请先走修正再归位' });
       }
       if (req.method === 'POST' && p === '/api/count/return') { // 归位：下发 countback 钉死原格位
         if (!isWhC) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可执行归位' });
@@ -10751,6 +10808,14 @@ return send(res, 200, {
         save();
         return send(res, 200, { ok: true, incident: rec });
       }
+      // ---- ㉖v302 事件循环延迟曲线导出：血压计原始逐拍数据（近1小时=120拍，每拍30秒）----
+      // 需求：卡过之后要能"回看那一刻"。默认给摘要+曲线（≈20KB），字段见 perfTick；?full=0 只给摘要。
+      // 数据源=内存曲线环（5分钟/退出落 perfCurve.json），不碰 db.json；与 healthscore/diagnose 同为登录可读（同权口径）。
+      if (req.method === 'GET' && p === '/api/admin/perfcurve') {
+        const full = url.searchParams.get('full') !== '0';
+        perfPersistQ(); // 拉取即顺手留存（30秒节流）：把"刚才卡了"那段曲线钉死在文件里
+        return send(res, 200, { ok: true, sum: perfSummary(), lastAt: _perf.curve.length ? _perf.curve[_perf.curve.length - 1].at : 0, curve: full ? _perf.curve : null, hint: '每拍30秒·at=拍时刻ms·p50/p99/mx=事件循环延迟ms·w=该拍内大阻塞落盘次数；p50/p99 来自 perf_hooks 直方图（mx 为拍内最大单次延迟）' });
+      }
       // ---- ㉕B4 系统健康分0-100：uptime/内存/备份新鲜/路网/队列/账本同步 ----
       if (req.method === 'GET' && p === '/api/admin/healthscore') {
         const nowMs = Date.now();
@@ -10776,6 +10841,11 @@ return send(res, 200, {
         cut(15, '落盘写耗时', (_saveStat.n ? '近' + _saveStat.ring.length + '次 总max' + _saveStat.max + '/avg' + _saveStat.avg + 'ms · 主线程阻塞max' + _saveStat.blockMax + '/avg' + _saveStat.blockAvg + 'ms' + (P().asyncSave ? '（异步）' : '（同步）') + '（阻塞触发线500）' : '尚无写入'), _saveStat.blockMax <= 500, '主线程阻塞>500ms=请求被落盘拖住→①确认「异步落盘」开关（存储引擎组，1=磁盘等待不占主线程）②Windows Defender 把 data 目录与 node.exe 加排除项 ③确认 SSD 非 SMR；总耗时高但阻塞低=异步正常工作，磁盘慢只影响落盘快慢不卡服务');
         // ㉖v98 卡顿量化两探针：事件循环延迟（>200ms=主线程被同步任务堵住，用户体感"卡"）+ 慢接口TOP
         cut(15, '事件循环延迟', '当前' + _lag.cur + 'ms/峰值' + _lag.max + 'ms/超时' + _lag.over + '次（>200ms算卡）', _lag.max <= 1000, '峰值>1秒=主线程曾被同步操作吊住（落盘/大扫描）→对照「落盘写耗时」与「慢接口·本服务」时间点；偶发单次多为磁盘被抢，持续出现才需改造；超时次数为开机累计不清零');
+        // ㉖v302 延迟曲线归因（血压计）：近1小时分钟曲线的窗内最坏拍+超时归因（落盘 vs 其他同步任务）。
+        // 判定克制：只有"持续"才红（窗内超时≥3拍 或 窗内最坏拍>2000ms）——单发毛刺由上面老项兜底，不双扣分。
+        { const _ps = perfSummary();
+          const _psBad = _ps.n > 0 && (_ps.pov >= 3 || _ps.pk > 2000);
+          items.push({ name: '延迟曲线(近' + (_ps.winMin || 0) + '分)', val: _ps.n ? '窗内最坏' + _ps.pk + 'ms' + (_ps.pkAt ? ' @' + new Date(_ps.pkAt).toTimeString().slice(0, 8) : '') + ' · 超时' + _ps.pov + '次(落盘归因' + _ps.attrSave + '/其他' + _ps.attrOther + ') · 大阻塞落盘' + _ps.wSum + '次 · 开机以来最坏' + _perf.peak + 'ms' + (_perf.peakAt ? '@' + new Date(_perf.peakAt).toTimeString().slice(0, 8) : '') : '尚无样本(启动未满60秒)', ok: !_psBad, fix: _psBad ? (_ps.attrSave >= _ps.attrOther ? '超时多归因落盘→①确认「异步落盘」开关 ②Windows Defender 排除 data 目录与 node.exe ③看「落盘写耗时」阻塞avg是否同步抬升（db.json 越大地板越高，考虑冷数据外移）' : '超时多归因其他同步任务→下载诊断快照+perfcurve 原始曲线，对照时间点找批量接口/大扫描') : '' }); }
         // ㉖v174e 慢接口拆两组定性（用户实问"都慢成这样健康分怎么还100"）：外部依赖慢=纯观测
         // （扣分由 RCS/WMAS 通道项兜底，避免分数被对方系统抖动扭曲）；本服务接口慢=真扣分。
         // 持续判定=样本≥5 且 p95≥2s：刚开机/单发冷缓存慢一下不冤枉（面板仍如实展示）。
@@ -10866,6 +10936,7 @@ return send(res, 200, {
         L.push('── 落盘与数据 ──');
         L.push('落盘：近50次 总max' + _saveStat.max + '/avg' + _saveStat.avg + 'ms · 阻塞max' + _saveStat.blockMax + '/avg' + _saveStat.blockAvg + 'ms（' + (P().asyncSave ? '异步' : '同步') + '） · 累计' + _saveStat.n + '次 · db.json ' + Math.round(fs.statSync(DB_FILE).size / 104857.6) / 10 + 'MB · 磁盘剩余 ' + diskFreeGB() + 'GB');
         L.push('事件循环：当前' + _lag.cur + 'ms/峰值' + _lag.max + 'ms/超时' + _lag.over + '次（开机以来累计）');
+        { const _ps = perfSummary(); L.push('延迟曲线(近' + (_ps.winMin || 0) + '分)：窗内最坏' + (_ps.pk || 0) + 'ms' + (_ps.pkAt ? ' @' + new Date(_ps.pkAt).toTimeString().slice(0, 8) : '') + ' · 超时' + _ps.pov + '次(落盘归因' + _ps.attrSave + '/其他' + _ps.attrOther + ') · 大阻塞落盘' + _ps.wSum + '次 · 开机最坏' + _perf.peak + 'ms' + (_perf.peakAt ? '@' + new Date(_perf.peakAt).toTimeString().slice(0, 8) : '') + ' · 原始曲线可下载 /api/admin/perfcurve'); } // ㉖v302 血压计：卡顿证据随病历同行
         L.push('断电自愈 ' + _dbHealth.recoverCount + ' 次 · 备份 ' + (fs.existsSync(path.join(DATA_DIR, 'backups')) ? fs.readdirSync(path.join(DATA_DIR, 'backups')).filter((f) => /^db-.*\.json$/.test(f)).length : 0) + ' 份');
         L.push('');
         L.push('── 关键参数现值 ──');

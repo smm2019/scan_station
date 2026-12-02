@@ -1459,7 +1459,11 @@ class _InvScanPageState extends State<_InvScanPage> {
       final r = await AuthApi.countScan(q["id"].toString(), code.trim(), mesQty: _lastMesQty);
       if (!mounted) return;
       if (r["ok"] == true) {
-        _agvSnack(r["match"] == true ? '🤖 框已到台：本次扫码已同步核对 AGV 工单（免二次扫）' : '⚠ AGV 工单核对不符：${r["msg"]}', err: r["match"] != true);
+        _agvSnack(r["match"] != true
+            ? '⚠ AGV 工单核对不符：${r["msg"]}'
+            : (r["partial"] == true
+                ? '🤖 整托核对进行中（${r["scannedN"]}/${r["totalN"]}）：${r["msg"]}'
+                : '🤖 框已到台：本次扫码已同步核对 AGV 工单（免二次扫）'), err: r["match"] != true);
         _refreshAgv();
       }
     } catch (_) {} // 联动失败不影响本地入账（工作台仍可手动核对兜底）
@@ -1537,17 +1541,18 @@ class _InvScanPageState extends State<_InvScanPage> {
                 final st = (q["state"] ?? "").toString();
                 final b = _agvBadge(q);
                 final id = q["id"].toString();
-                final _sibN = ((q["sibs"] as List?) ?? const []).length; // ㉖v203 整托多标签：扫任一标签均可核对
+                final _sibN = ((q["sibs"] as List?) ?? const []).length; // ㉖v303 整托须扫齐全部标签才算盘完（v203"扫任一"口径随全扫闸升级）
+                final _scanN = ((q["scanLog"] as List?) ?? const []).length; // ㉖v303 已扫标签数（部分完成进度）
                 Widget? btn;
                 if (st == 'pending') btn = _agvMiniBtn('发车', () { _agvAct('发车', (i) => AuthApi.countDeploy(id: i), id); });
-                if (st == 'atStation') btn = _agvMiniBtn('核对', () { _agvCheckOne(q); });
+                if (st == 'atStation') btn = _agvMiniBtn(_sibN > 1 && _scanN > 0 && _scanN < _sibN ? '核对($_scanN/$_sibN)' : '核对', () { _agvCheckOne(q); });
                 if (st == 'scanned' || st == 'mismatch') btn = _agvMiniBtn('归位', () { _agvAct('归位', (i) => AuthApi.countReturn(i), id); });
                 return Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
                   child: Row(
                     children: [
                       SizedBox(width: 116, child: Text('${q["code"]}', style: const TextStyle(fontSize: 12, fontFamily: "monospace"))),
-                      Expanded(child: Text(_sibN > 1 ? "${b.$1} · 整托${_sibN}标签(扫任一)" : b.$1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: b.$2, fontWeight: FontWeight.w600))),
+                      Expanded(child: Text(_sibN > 1 ? (st == 'atStation' && _scanN > 0 && _scanN < _sibN ? "${b.$1}·已扫$_scanN/$_sibN标签" : "${b.$1} · 整托${_sibN}标签(需全扫)") : b.$1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: b.$2, fontWeight: FontWeight.w600))),
                       btn ?? const SizedBox.shrink(),
                       IconButton(tooltip: "取消工单", visualDensity: VisualDensity.compact, iconSize: 16, onPressed: () => _agvCancelOne(q), icon: const Icon(Icons.close, color: Colors.grey)),
                     ],
@@ -1572,11 +1577,23 @@ class _InvScanPageState extends State<_InvScanPage> {
   }
 
   /// 逐框手动核对：先 MES 反查实数再 countScan（与盲区看板 _scan 同口径：反查失败 mesQty=-1 不传，服务器按"仅核标签"）
+  /// ㉖v303 整托全标签核对：一托多标签时逐个未扫标签依次提交（服务器逐码留痕，扫齐才转已核对），
+  ///   每个标签各自 MES 反查各比各的账面；单标签托=一次提交，与旧行为一致。
   Future<void> _agvCheckOne(Map q) async {
-    final mr = await mesQueryLabel(q["code"].toString());
-    final mq = mr["ok"] == true ? ((mr["qty"] as num?)?.toInt() ?? -1) : -1;
-    final r = await AuthApi.countScan(q["id"].toString(), q["code"].toString(), mesQty: mq);
-    _agvSnack('${r["msg"] ?? "已核对"}', err: r["ok"] != true);
+    final id = q["id"].toString();
+    final sibs = ((q["sibs"] as List?) ?? const []).map((e) => e.toString().trim().toUpperCase()).where((e) => e.isNotEmpty).toList();
+    final done = ((q["scanLog"] as List?) ?? const []).map((e) => (e is Map ? e["c"] : null)?.toString().trim().toUpperCase() ?? "").toSet();
+    final todo = sibs.isEmpty ? [q["code"].toString()] : sibs.where((s) => !done.contains(s)).toList();
+    final codes = todo.isEmpty ? [q["code"].toString()] : todo;
+    Map last = {};
+    for (final code in codes) {
+      final mr = await mesQueryLabel(code);
+      final mq = mr["ok"] == true ? ((mr["qty"] as num?)?.toInt() ?? -1) : -1;
+      last = await AuthApi.countScan(id, code, mesQty: mq);
+      if (!mounted) return;
+      if (last["ok"] != true || last["match"] != true) break; // 不符/失败即停，交人工处置
+    }
+    _agvSnack('${last["msg"] ?? "已核对"}', err: last["ok"] != true || last["match"] != true);
     if (mounted) _refreshAgv();
   }
 
