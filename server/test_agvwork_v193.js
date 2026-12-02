@@ -19,7 +19,9 @@ chk('B2 dispose 取消轮询防泄漏', dart.includes('_agvTimer?.cancel();'), '
 chk('B3 进度查询按 pickBatch 归属+同码取最新', dart.includes('(m["pickBatch"] ?? "").toString() != widget.task.batchId') && dart.includes('prev["at"]'), '');
 chk('B4 工作台卡片仅在货架点名任务渲染', dart.includes('if (widget.task.invPickMode == 1 && widget.task.invPickShelf.isNotEmpty) _agvWorkCard(),'), '');
 chk('B5 排序=要办的在前（不符→在台→待办→在途→归位→完成）', dart.includes('_agvRank((a["state"] ?? "").toString()).compareTo(_agvRank((b["state"] ?? "").toString())') && dart.includes("'mismatch' => 0, 'atStation' => 1"), '');
-chk('B6 状态→主操作按钮映射齐（发车/核对/归位）', dart.includes("_agvMiniBtn('发车'") && dart.includes("_agvMiniBtn('核对'") && dart.includes("_agvMiniBtn('归位'"), '');
+// ㉖v303 锚点跟进：atStation 按钮文案加了整托进度（核对 x/y），被包进三元表达式，旧逐字锚点
+// "_agvMiniBtn('核对'" 不再命中。改钉【atStation→核对按钮→绑 _agvCheckOne】三要素，容忍中间文案演进。
+chk('B6 状态→主操作按钮映射齐（发车/核对/归位）', dart.includes("_agvMiniBtn('发车'") && /if \(st == 'atStation'\) btn = _agvMiniBtn\([\s\S]{0,120}'核对', \(\) \{ _agvCheckOne\(q\); \}\)/.test(dart) && dart.includes("_agvMiniBtn('归位'"), '');
 chk('B7 一键发车走 sid 批量（复用v141接口）', dart.includes('AuthApi.countDeploy(sid: widget.task.batchId)'), '');
 chk('B8 取消工单复用盲区撤单语义（已下发先撤WMAS）', dart.includes('AuthApi.countCancel('), '');
 
@@ -27,7 +29,9 @@ chk('B8 取消工单复用盲区撤单语义（已下发先撤WMAS）', dart.inc
 chk('C1 本地入账成功后联动核对（不阻塞扫码）', dart.includes('unawaited(_agvAutoScan(code));'), '');
 chk('C2 联动只对【已到台】的本任务工单生效', /if \(q == null \|\| \(q\["state"\] \?\? ""\)\.toString\(\) != 'atStation'\) return;/.test(dart), '');
 chk('C3 MES实数捕获且反查失败按仅核标签传（防-1误判数量不符）', dart.includes('_lastMesQty = (mes["qty"] as num?)?.toInt() ?? -1;') && dart.includes('_lastMesQty = -1; // ㉖v193 防上一次'), '');
-chk('C4 手动核对与看板同口径（mesQueryLabel→countScan）', /Future<void> _agvCheckOne/.test(dart) && dart.includes('final mr = await mesQueryLabel(q["code"].toString());'), '');
+// ㉖v303 锚点跟进：手动核对改为整托逐码循环，变量从 q["code"].toString() 变为循环码 code，
+// mesQueryLabel→countScan(mesQty) 同口径语义不变，锚点跟改。
+chk('C4 手动核对与看板同口径（mesQueryLabel→countScan）', /Future<void> _agvCheckOne/.test(dart) && dart.includes('final mr = await mesQueryLabel(code);') && dart.includes('AuthApi.countScan(id, code, mesQty: mq)'), '');
 
 // D组 结束防漏与文案
 chk('D1 结束框加"从未发起搬运"警示行', dart.includes('从未发起 AGV 搬运：$notDepN 框'), '');
