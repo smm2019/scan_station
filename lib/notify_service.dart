@@ -172,6 +172,62 @@ class NotifyService {
     return await _speakDigits(text);
   }
 
+  // ---------- v309 零件号读法：逐位读 + 尾缀读「杠X」 ----------
+  static const _zhDigit = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+  /// 零件号+件数播报：后四位逐位读(3824→三八二四，防被真人音色读成"三千八百二十四")，
+  /// 带字母尾缀读「杠X」(6608482086-A→二零八六杠A)，件数按中文整读(90→九十件)。
+  /// 构造为汉字串后走 speak()，真人音色/系统TTS/数字拼播三级都逐字念不再归一化。
+  static Future<bool> speakPartQty(String partNo, String qtyStr) async {
+    final m = RegExp(r'(\d+)[-\s]*([A-Za-z]+)?$').firstMatch(partNo);
+    final numBody = m?.group(1) ?? partNo.replaceAll(RegExp(r'\D'), '');
+    final suffix = m?.group(2)?.toUpperCase() ?? '';
+    final tail4 = numBody.length > 4 ? numBody.substring(numBody.length - 4) : numBody;
+    final partZh = tail4.split('').map((c) => _zhDigit[int.tryParse(c) ?? 0]).join('');
+    final suffixZh = suffix.isNotEmpty ? '杠$suffix' : '';
+    final qtyZh = _zhQtyStr(qtyStr);
+    return speak('$partZh$suffixZh，$qtyZh件');
+  }
+
+  /// 件数中文整读："25"→二十五、"90"→九十、"660"→六百六十、"25.5"→二十五点五
+  static String _zhQtyStr(String s) {
+    final dot = s.indexOf('.');
+    final intPart = dot < 0 ? s : s.substring(0, dot);
+    var out = _zhNum(int.tryParse(intPart.isEmpty ? '0' : intPart) ?? 0);
+    if (dot >= 0) {
+      final frac = s.substring(dot + 1);
+      if (frac.isNotEmpty) {
+        out += '点${frac.split('').map((c) => _zhDigit[int.tryParse(c) ?? 0]).join('')}';
+      }
+    }
+    return out;
+  }
+
+  /// 0~9999 整数转中文（件数量级）；越界退化为逐位读，绝不读错量级
+  static String _zhNum(int n) {
+    if (n < 0) return '负${_zhNum(-n)}';
+    if (n > 9999) {
+      return n.toString().split('').map((c) => _zhDigit[int.tryParse(c) ?? 0]).join('');
+    }
+    if (n == 0) return '零';
+    const unit = ['', '十', '百', '千'];
+    final ds = n.toString();
+    final len = ds.length;
+    var s = '';
+    for (var i = 0; i < len; i++) {
+      final dv = int.parse(ds[i]);
+      final pos = len - 1 - i;
+      if (dv == 0) {
+        final restHasNum = ds.substring(i + 1).contains(RegExp(r'[1-9]'));
+        if (s.isNotEmpty && !s.endsWith('零') && restHasNum) s += '零';
+      } else {
+        s += _zhDigit[dv] + unit[pos];
+      }
+    }
+    if (s.startsWith('一十')) s = s.substring(1); // 10→十、15→十五（符合中文习惯，与真人音色整读一致）
+    return s;
+  }
+
   static Future<bool> ttsAvailable() async {
     if (_ttsTried) return _ttsReady;
     _ttsTried = true;

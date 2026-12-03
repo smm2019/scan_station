@@ -2749,13 +2749,10 @@ class _MainPageState extends State<MainPage>
       bool said = false;
       if (await RemindPrefs.enabledByKey(RemindPrefs.kVoice) &&
           mesPartNo.isNotEmpty) {
-        final tail = mesPartNo.length > 4
-            ? mesPartNo.substring(mesPartNo.length - 4)
-            : mesPartNo;
         final qs = qty == qty.roundToDouble()
             ? qty.toInt().toString()
             : qty.toStringAsFixed(1);
-        said = await NotifyService.speak("$tail，$qs件");
+        said = await NotifyService.speakPartQty(mesPartNo, qs); // v309后四位逐位读+尾缀读杠X(2086-A→二零八六杠A)
       }
       if (!said && await AppSettings.getSoundEnabled()) {
         await SystemSound.play(SystemSoundType.click);
@@ -6810,7 +6807,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
               subtitle: Text(
                   _ttsOk == false
                       ? "⚠️本机未检测到TTS引擎，将回退提示音"
-                      : "例：扫 6608453824 → 播报「3824，25件」",
+                      : "例：扫 6608453824 → 播报「三八二四，二十五件」",
                   style: const TextStyle(fontSize: 12)),
               onChanged: (v) async {
                 await _setKey(RemindPrefs.kVoice, v);
@@ -6836,7 +6833,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                       onChangeEnd: (v) async {
                         await RemindPrefs.setRate(v);
                         PrefsSync.pushAll(); // ㉖B14 语速上云
-                        await NotifyService.speak("3824，25件");
+                        await NotifyService.speakPartQty("660843824", "25");
                       },
                     ),
                   ]),
@@ -6913,7 +6910,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                 backgroundColor: Colors.grey.shade200,
                 foregroundColor: Colors.black87,
                 minimumSize: const Size(double.infinity, 48)),
-            onPressed: () => NotifyService.speak("3824，25件"),
+            onPressed: () => NotifyService.speakPartQty("660843824", "25"),
             icon: const Icon(Icons.record_voice_over),
             label: const Text("试听语音播报"),
           ),
