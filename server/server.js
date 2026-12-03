@@ -9434,6 +9434,20 @@ return send(res, 200, {
         fs.createReadStream(zf).pipe(res);
         return;
       }
+      // ㉖v310 多音色：Kokoro 第二语音包（默认仍是 piper，切 Kokoro 才下这套；独立路径，不动上面默认包端点）
+      if (req.method === 'GET' && p === '/api/tts/info/kokoro') {
+        const zf = path.join(DATA_DIR, 'app', 'tts-model-kokoro.zip');
+        if (!fs.existsSync(zf)) return send(res, 200, { ok: false, msg: '服务器未放置 Kokoro 语音包' });
+        return send(res, 200, { ok: true, size: fs.statSync(zf).size });
+      }
+      if (req.method === 'GET' && p === '/api/tts/model/kokoro') {
+        const zf = path.join(DATA_DIR, 'app', 'tts-model-kokoro.zip');
+        if (!fs.existsSync(zf)) return send(res, 404, { ok: false, msg: '无 Kokoro 语音包' });
+        const st = fs.statSync(zf);
+        res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': st.size });
+        fs.createReadStream(zf).pipe(res);
+        return;
+      }
       if (req.method === 'GET' && p === '/api/app/download') {
         let apk = APP_APK; try { const v = JSON.parse(fs.readFileSync(APP_VER, 'utf8')); if (v.file) apk = path.join(APP_DIR, v.file); } catch (_) {} // ㉖v94g
         if (!fs.existsSync(apk)) return send(res, 404, { ok: false, msg: '尚无上传APK' });
@@ -9489,6 +9503,28 @@ return send(res, 200, {
         { const _cb = /[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g; const _cl = (s0) => String(s0 == null ? '' : s0).replace(_cb, '').replace(/\s+/g, ' ').trim();
           const _o = db.outbound[no]; _o.toLoc = _cl(_o.toLoc); _o.operator = _cl(_o.operator); _o.linkReqNo = _cl(_o.linkReqNo);
           for (const e of (_o.items || [])) { e.code = _cl(e.code); e.name = _cl(e.name); e.barcode = _cl(e.barcode); e.fromLoc = _cl(e.fromLoc); if (e.move != null) e.move = _cl(e.move); } }
+        // ㉖v304 出库原货位写时回填（12-02 现场：DT20261202093143 两框 NB04 原货位整页空白挂半天，
+        // 备份时间线实锤 09:34~12:44 全空、12:51 服务重启后 migrate v92h 才补上）：
+        // PDA 推送明细漏带 fromLoc 时，旧版只在服务器【启动时】migrate(v92h) 回填——不重启则网页整天空白。
+        // 改在落库瞬间按【账本行→在途队列→领料单issued→seenIn】四级证据链补齐（与 v92h 同口径，已有值绝不覆盖），
+        // 必须置于 consumeLedgerByOutbound 消账之前——消账后账本行即摘除，最后一手坐标随之消失。
+        {
+          const _ob3 = db.outbound[no];
+          let _fb3 = 0;
+          // 证据零=同单号旧明细已固化的 fromLoc（首推已回填/自报值）：重试推送整单替换明细，
+          // 不带这一级则重试把上次补好的值原样洗掉（v304 首跑 K1 复测实锤）
+          const _oldL = {}; for (const it of ((_obOld && _obOld.items) || [])) { const _c3 = String(it.barcode || '').trim().toUpperCase(); if (_c3 && it.fromLoc) _oldL[_c3] = String(it.fromLoc).toUpperCase(); }
+          const _ledL = {}; for (const x of (db.ledger || [])) { const _c3 = String(x.c || '').toUpperCase(); if (_c3 && x.l) _ledL[_c3] = String(x.l).toUpperCase(); }
+          const _qL = {}; for (const q of (db.agvQueue || [])) { const _c3 = String(q.code || '').toUpperCase(); if (_c3 && q.fromLoc && !_qL[_c3]) _qL[_c3] = String(q.fromLoc).toUpperCase(); }
+          const _isL = {}; for (const r0 of (db.requisitions || [])) for (const it0 of (r0.items || [])) for (const e0 of (it0.issued || [])) { if (e0 && typeof e0 === 'object' && e0.c && e0.l) _isL[String(e0.c).toUpperCase()] = String(e0.l).toUpperCase(); }
+          for (const e of (_ob3.items || [])) {
+            if (e.fromLoc) continue; // 已带值一律不动
+            const bc = String(e.barcode || '').trim().toUpperCase(); if (!bc) continue;
+            const L3 = _oldL[bc] || _ledL[bc] || _qL[bc] || _isL[bc] || String(((db.seenIn || {})[bc] || {}).l || '').toUpperCase();
+            if (L3) { e.fromLoc = L3; _fb3++; }
+          }
+          if (_fb3) { console.log('[outbound] ' + no + ' 原货位写时回填 ' + _fb3 + ' 行（账本/队列/issued/seenIn 溯源）'); }
+        }
         for (const e of (db.outbound[no].items || [])) feedDict(e.code, e.name, '出库单'); // ㉒G7 字典沉淀
         // ㉖v151 出库即消本地账本行（幽灵框根治）+ 幽灵出库检出（MES 出得去、本地从未入账的账实分叉）
         // 重试推送(_isDup)不重复消账；ghost 里有墓碑=此前已被领料发料/作废消过账（正常），无墓碑=从未入账，属真幽灵
@@ -12049,6 +12085,11 @@ async function wmasToken() {
   const fp = _wmasCfgFp();
   if (_wmasTk && _wmasTkFp === fp && Date.now() - _wmasTkAt < 10 * 3600 * 1000) return _wmasTk;
   const cfg = db.wmasConfig || {}; if (!cfg.account || !cfg.pwd) return '';
+  // ㉖v305 防寄生互踢：非生产实例（端口≠8099 或数据目录≠默认 data）禁止登录【非回环】的 WMAS 主机。
+  // 12-02 实锤：复制真库（带真账号 18056650、真主机 172.25.x）的调试实例在后台每2分钟登录一次，
+  // 把生产会话踢下线→告警锯齿抖 4 小时+连带"探活失败"误告。e2e 用的本地假 WMAS（127.0.0.1/::1/localhost）
+  // 不碰真实系统，照常放行以保留成功路径测试；192.0.2.x（TEST-NET 黑洞）照常超时返回空，行为不变。
+  if (!(PORT === 8099 && DATA_DIR === path.join(__dirname, 'data')) && !/^(127\.|::1(:|$)|localhost(:|$))/i.test(String(cfg.host || ''))) { depMark('wmas', false, '非生产实例，已禁止连真实 WMAS（防互踢）'); return ''; }
   // ㉖v160 登录风暴防护：只在【上次登录已失败】后冷却——首次自愈重试不受影响（业务 401→清票→立刻重登仍即时生效）。
   // 不节流的后果（实测 20 次取票=20 次真实登录）：①WMAS 可能因频繁失败锁定账号 ②每次登录成功会踢掉对方会话，
   // 对方再登回来又把系统踢掉 → 互挤死循环，且每轮都给全体仓管发一次告警。

@@ -6543,6 +6543,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
   }
 
   final ValueNotifier<double> _vpProg = ValueNotifier<double>(-1);
+  String _voiceId = 'piper'; // ㉖v310 当前播报音色
   @override
   void dispose() {
     PrefsSync.changed.removeListener(_load);
@@ -6551,10 +6552,12 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
   }
 
   Future<void> _voicePackAction() async {
-    final installed = await VoicePack.installed();
+    final vid = await VoicePack.voiceId();
+    final isKokoroVoice = VoicePack.isKokoro(vid); // ㉖v310 当前音色是否 Kokoro
+    final installed = await VoicePack.installed(vid);
     if (!mounted) return;
     if (installed) {
-      final dis = await VoicePack.disabled();
+      final dis = await VoicePack.disabled(vid);
       if (!mounted) return;
       if (dis) {
         final yes = await showDialog<bool>(
@@ -6582,12 +6585,21 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
       final yes = await showDialog<bool>(
           context: context,
           builder: (c2) => AlertDialog(
-                title: const Text("离线语音包已安装"),
-                content: const Text("约64MB模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
+                title: Text(
+                    "离线语音包已安装（${VoicePack.voiceName(vid)}）"),
+                content: Text(isKokoroVoice
+                    ? "约178MB模型在本地，可在「播报音色」里随时切回默认女声。删除后本音色回落数字拼播。"
+                    : "约64MB模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(c2, false),
                       child: const Text("关闭")),
+                  TextButton(
+                      onPressed: () async {
+                        Navigator.pop(c2);
+                        await _pickVoice();
+                      },
+                      child: const Text("切换音色")),
                   TextButton(
                       onPressed: () => Navigator.pop(c2, true),
                       child:
@@ -6595,7 +6607,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                 ],
               ));
       if (yes == true) {
-        await VoicePack.remove();
+        await VoicePack.remove(vid);
         if (mounted) setState(() {});
       }
       return;
@@ -6603,9 +6615,10 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
     final yes = await showDialog<bool>(
         context: context,
         builder: (c2) => AlertDialog(
-              title: const Text("下载离线语音包？"),
-              content: const Text(
-                  "从局域网服务器下载约64MB中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后无系统TTS的设备扫码播报自动升级为真人音色。"),
+              title: Text("下载${VoicePack.voiceName(vid)}语音包？"),
+              content: Text(isKokoroVoice
+                  ? "从局域网服务器下载约178MB语音模型（仅一次，不耗外网流量）。该音色合成较慢，若本机播报明显延迟，可在「播报音色」切回默认女声。"
+                  : "从局域网服务器下载约64MB中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后无系统TTS的设备扫码播报自动升级为真人音色。"),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(c2, false),
@@ -6617,7 +6630,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
             ));
     if (yes != true || !mounted) return;
     _vpProg.value = 0;
-    final r = await VoicePack.download((p) => _vpProg.value = p);
+    final r = await VoicePack.download((p) => _vpProg.value = p, vid);
     _vpProg.value = -1;
     if (!mounted) return;
     setState(() {});
@@ -6626,6 +6639,72 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
             ? '语音包已安装，点「试听语音播报」验证'
             : '下载失败：' + (r["msg"] ?? "").toString()),
         backgroundColor: r["ok"] == true ? Colors.green : Colors.red));
+  }
+
+  /// ㉖v310 切换播报音色：未下载对应语音包先引导下载，切换即时生效并试听一句
+  Future<void> _pickVoice() async {
+    final id = await showModalBottomSheet<String>(
+        context: context,
+        builder: (cc) => SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.all(14),
+                    child: Text("播报音色",
+                        style: TextStyle(
+                            fontSize: 16, fontWeight: FontWeight.bold)),
+                  ),
+                  for (final v in VoicePack.voices)
+                    ListTile(
+                      leading: Icon(
+                          v['id'] == _voiceId
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_off,
+                          color: const Color(0xFF00897B)),
+                      title: Text(v['name']!),
+                      subtitle: v['id'] == 'piper'
+                          ? const Text("标准稳定·包小·合成快（本机有系统TTS时优先用系统音色）")
+                          : const Text("更自然·包约178MB·合成较慢，弱机可能延迟"),
+                      onTap: () => Navigator.pop(cc, v['id']),
+                    ),
+                ],
+              ),
+            ));
+    if (id == null || id == _voiceId || !mounted) return;
+    if (!await VoicePack.installed(id)) {
+      if (!mounted) return;
+      final yes = await showDialog<bool>(
+          context: context,
+          builder: (c2) => AlertDialog(
+                title: Text("下载「${VoicePack.voiceName(id)}」语音包？"),
+                content: const Text(
+                    "该音色需先从局域网服务器下载约178MB语音模型（仅一次，不耗外网流量）。\n\n提示：该引擎合成较慢，若切换后播报明显延迟或设备异常退出，会自动切回默认女声。"),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c2, false),
+                      child: const Text("取消")),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(c2, true),
+                      child: const Text("下载"))
+                ],
+              ));
+      if (yes != true) return;
+      _vpProg.value = 0;
+      final r = await VoicePack.download((p) => _vpProg.value = p, id);
+      _vpProg.value = -1;
+      if (!mounted) return;
+      if (r["ok"] != true) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('下载失败：' + (r["msg"] ?? "").toString()),
+            backgroundColor: Colors.red));
+        return;
+      }
+    }
+    await VoicePack.setVoiceId(id);
+    if (!mounted) return;
+    setState(() => _voiceId = id);
+    await NotifyService.speakPartQty("660843824", "25"); // 试听一句新音色
   }
 
   Future<void> _load() async {
@@ -6643,6 +6722,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
       _nCar = RemindPrefs.levelOfSp(sp, RemindPrefs.kCar);
       _nInsp = RemindPrefs.levelOfSp(sp, RemindPrefs.kInsp);
       _rate = sp.getDouble('remind_speech_rate') ?? 0.55;
+      _voiceId = sp.getString('vp_voice') ?? 'piper'; // ㉖v310 音色
       _loaded = true;
     });
     _notifGranted = await NotifyService.notificationsEnabled();
@@ -6882,6 +6962,18 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
             icon: const Icon(Icons.volume_up),
             label: const Text("发送测试通知（验证铃声/横幅/锁屏）"),
           ),
+          const SizedBox(height: 10),
+          Card( // ㉖v310 播报音色选择（高德式切音色）
+              child: ListTile(
+                  dense: true,
+                  leading: const Icon(Icons.record_voice_over_outlined,
+                      color: Color(0xFF00897B)),
+                  title:
+                      const Text('播报音色', style: TextStyle(fontSize: 14)),
+                  subtitle: Text(VoicePack.voiceName(_voiceId),
+                      style: const TextStyle(fontSize: 12)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: _pickVoice)),
           const SizedBox(height: 10),
           Card(
               child: ListTile(

@@ -393,44 +393,107 @@ class NotifyService {
 
 /// ⑯离线语音包：模型放局域网服务器，PDA 下载一次解压即用（sherpa-onnx piper 中文）
 class VoicePack {
-  static const _dirName = 'tts_model';
-  static const _flagKey = 'vp_disabled'; // 崩溃保护：持久禁用离线引擎
-  static const _sentFile = '.vp_trying'; // 哨兵：合成中崩溃则残留
+  // ㉖v310 多音色：默认=piper(旧目录tts_model，已安装设备零迁移)，可选Kokoro(新目录tts_model_kokoro)
+  static const _dirPiper = 'tts_model';
+  static const _dirKokoro = 'tts_model_kokoro';
+  static const _voiceKey = 'vp_voice'; // 选中音色：piper | kokoro0 | kokoro3 …
+  static const _flagPiper = 'vp_disabled'; // 旧key沿用：默认女声离线禁用位
+  static const _flagKokoro = 'vp_dis_kokoro'; // Kokoro独立崩溃禁用位（崩只回退Kokoro，不牵连默认）
+  static const _sentFile = '.vp_trying'; // 哨兵前缀：合成中崩溃则残留，后缀带音色id
 
-  static Future<String> _sentPath() async {
+  /// 可选音色档位（供设置页下拉）；id 后缀数字=Kokoro内置说话人编号，piper 无 sid
+  static const voices = <Map<String, String>>[
+    {'id': 'piper', 'name': '当前女声·标准（默认）'},
+    {'id': 'kokoro0', 'name': 'Kokoro 自然女声'},
+    {'id': 'kokoro3', 'name': 'Kokoro 温柔女声'},
+  ];
+  static String voiceName(String id) =>
+      voices.firstWhere((v) => v['id'] == id, orElse: () => voices.first)['name']!;
+
+  static bool isKokoro(String vid) => vid.startsWith('kokoro');
+  static int sidOf(String vid) {
+    final m = RegExp(r'(\d+)$').firstMatch(vid);
+    return m != null ? int.parse(m.group(1)!) : 0;
+  }
+  static String _dirOf(String vid) => isKokoro(vid) ? _dirKokoro : _dirPiper;
+
+  static Future<String> voiceId() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getString(_voiceKey) ?? 'piper';
+  }
+
+  /// 切换音色：持久化并丢弃当前引擎实例（下次播报按新音色重建）
+  static Future<void> setVoiceId(String v) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(_voiceKey, v);
+    try {
+      _tts?.free();
+    } catch (_) {}
+    _tts = null;
+    _inited = false;
+    _broken = false;
+    _engVoice = null;
+  }
+
+  static Future<String> _sentPath(String vid) async {
     final b = await getApplicationDocumentsDirectory();
-    return '${b.path}/$_sentFile';
+    return '${b.path}/$_sentFile$vid'; // 历史无后缀文件=旧默认(piper)
   }
 
-  static Future<bool> disabled() async {
+  static Future<bool> disabled([String? vid]) async {
+    vid ??= await voiceId();
     final sp = await SharedPreferences.getInstance();
-    return sp.getBool(_flagKey) ?? false;
+    return sp.getBool(isKokoro(vid) ? _flagKokoro : _flagPiper) ?? false;
   }
 
-  static Future<void> setDisabled(bool v) async {
+  /// 设置某音色禁用位（默认当前音色）：重新启用只放开该音色，不波及另一音色
+  static Future<void> setDisabled(bool v, [String? vid]) async {
+    vid ??= await voiceId();
     final sp = await SharedPreferences.getInstance();
-    await sp.setBool(_flagKey, v);
-    if (v) {
-      _broken = true;
-      _inited = false;
-      _tts = null;
-    } else {
-      _broken = false;
-      _inited = false;
-      _tts = null;
-    }
+    await sp.setBool(isKokoro(vid) ? _flagKokoro : _flagPiper, v);
+    _broken = false;
+    _inited = false;
+    try {
+      _tts?.free();
+    } catch (_) {}
+    _tts = null;
+    _engVoice = null;
   }
 
-  /// 启动时调用：哨兵残留 = 上次进程在语音合成中异常退出（原生崩溃，Dart捕获不到）→ 本次起永久禁用离线引擎
+  /// 启动时调用：哨兵残留=上次进程在语音合成中原生崩溃(Dart捕获不到)。
+  /// v310 按音色分流：崩在Kokoro→仅禁用Kokoro并把音色切回默认女声（默认用户不受累）；
+  /// 崩在piper(或历史无后缀哨兵)→沿用旧逻辑禁用整个离线，降级数字拼播。
   static Future<void> crashGuard() async {
     try {
-      final f = File(await _sentPath());
-      if (!f.existsSync()) return;
+      final b = await getApplicationDocumentsDirectory();
+      final hits = <String>[];
       try {
-        f.deleteSync();
+        for (final e in Directory(b.path).listSync()) {
+          if (e is File) {
+            final nm = e.path.split(Platform.pathSeparator).last;
+            if (nm.startsWith(_sentFile)) hits.add(nm);
+          }
+        }
       } catch (_) {}
-      if (!await disabled()) {
-        await setDisabled(true);
+      if (hits.isEmpty) return;
+      var kokoroCrashed = false, piperCrashed = false;
+      for (final nm in hits) {
+        try {
+          File('${b.path}/$nm').deleteSync();
+        } catch (_) {}
+        final vid = nm.substring(_sentFile.length); // '' = 历史默认
+        if (vid.isNotEmpty && isKokoro(vid)) kokoroCrashed = true; else piperCrashed = true;
+      }
+      final sp = await SharedPreferences.getInstance();
+      if (kokoroCrashed) {
+        await sp.setBool(_flagKokoro, true);
+        if (isKokoro(sp.getString(_voiceKey) ?? 'piper')) {
+          await sp.setString(_voiceKey, 'piper');
+        }
+        LocalLog.op('音色已回退', 'Kokoro 音色上次导致异常退出，已自动切回默认女声并停用 Kokoro（可在设置页重新启用）');
+      }
+      if (piperCrashed && sp.getBool(_flagPiper) != true) {
+        await sp.setBool(_flagPiper, true);
         LocalLog.op('语音包停用', '检测到上次在离线语音合成中异常退出，已自动降级为数字拼播（可在设置页重新启用）');
       }
     } catch (_) {}
@@ -439,17 +502,25 @@ class VoicePack {
   static dynamic _tts; // OfflineTts（避免未装包设备启动即崩，全部 try/catch 内使用）
   static bool _inited = false;
   static bool _broken = false;
+  static String? _engVoice; // 当前引擎实例对应的音色（音色变化需重建）
   static final AudioPlayer _player = AudioPlayer();
 
-  static Future<String> dirPath() async {
+  static Future<String> dirPath([String? vid]) async {
+    vid ??= await voiceId();
     final base = await getApplicationDocumentsDirectory();
-    return '${base.path}/$_dirName';
+    return '${base.path}/${_dirOf(vid)}';
   }
 
-  /// 模型文件是否就位（只查关键文件，不依赖引擎加载）
-  static Future<bool> installed() async {
+  /// 模型文件是否就位（按音色查对应关键文件，不依赖引擎加载）
+  static Future<bool> installed([String? vid]) async {
     try {
-      final d = await dirPath();
+      vid ??= await voiceId();
+      final d = await dirPath(vid);
+      if (isKokoro(vid)) {
+        return File('$d/model.int8.onnx').existsSync() &&
+            File('$d/voices.bin').existsSync() &&
+            File('$d/tokens.txt').existsSync();
+      }
       return File('$d/model.onnx').existsSync() &&
           File('$d/tokens.txt').existsSync();
     } catch (_) {
@@ -458,43 +529,63 @@ class VoicePack {
   }
 
   static Future<bool> ready() async {
-    if (_broken || await disabled()) return false;
-    return await installed();
+    final vid = await voiceId();
+    if (_broken && _engVoice == vid) return false;
+    if (await disabled(vid)) return false;
+    return await installed(vid);
   }
 
   /// 引擎懒加载；失败标记 _broken 不再重试（本次进程内）
   static Future<bool> _ensureEngine() async {
-    if (_inited) return _tts != null;
-    if (_broken || await disabled() || !await installed()) return false;
+    final vid = await voiceId();
+    if (_inited && _engVoice == vid) return _tts != null;
+    if (_broken && _engVoice == vid) return false;
+    if (await disabled(vid) || !await installed(vid)) return false;
     try {
       sherpa.initBindings();
-      final d = await dirPath();
+      final d = await dirPath(vid);
+      final kokoro = isKokoro(vid);
       final tts = sherpa.OfflineTts(
         sherpa.OfflineTtsConfig(
           model: sherpa.OfflineTtsModelConfig(
-            vits: sherpa.OfflineTtsVitsModelConfig(
-                model: '$d/model.onnx',
-                tokens: '$d/tokens.txt',
-                dataDir: '$d/espeak-ng-data'),
-            numThreads: 2,
+            vits: kokoro
+                ? const sherpa.OfflineTtsVitsModelConfig()
+                : sherpa.OfflineTtsVitsModelConfig(
+                    model: '$d/model.onnx',
+                    tokens: '$d/tokens.txt',
+                    dataDir: '$d/espeak-ng-data'),
+            kokoro: kokoro
+                ? sherpa.OfflineTtsKokoroModelConfig(
+                    model: '$d/model.int8.onnx',
+                    voices: '$d/voices.bin',
+                    tokens: '$d/tokens.txt',
+                    lexicon: '$d/lexicon-all.txt',
+                    dictDir: '$d/dict',
+                    dataDir: '$d/espeak-ng-data')
+                : const sherpa.OfflineTtsKokoroModelConfig(),
+            numThreads: kokoro ? 4 : 2,
           ),
         ),
       );
       _tts = tts;
+      _engVoice = vid;
       _inited = true;
+      _broken = false;
       return true;
     } catch (e) {
       debugPrint('[voicepack] 引擎加载失败：$e');
       _broken = true;
+      _engVoice = vid;
       return false;
     }
   }
 
   static Future<bool> speak(String text) async {
-    if (_broken || await disabled()) return false;
+    final vid = await voiceId();
+    if ((_broken && _engVoice == vid) || await disabled(vid)) return false;
     File? sent;
     try {
-      sent = File(await _sentPath());
+      sent = File(await _sentPath(vid));
       sent.writeAsStringSync(
           DateTime.now().toIso8601String()); // 哨兵先行：引擎加载阶段崩溃（低内存设备）也能被下次启动识别
       LocalLog.op('语音合成', text);
@@ -512,8 +603,9 @@ class VoicePack {
     bool started = false; // 一旦发起播放，本次即视为播成，不再回退数字拼播（防叠音）
     try {
       final speed = (0.5 + (await RemindPrefs.rateVal()) * 1.1).clamp(0.6, 2.0);
-      final audio =
-          _tts.generate(text: text, speed: speed) as sherpa.GeneratedAudio;
+      final audio = _tts.generate(
+              text: text, sid: sidOf(vid), speed: speed)
+          as sherpa.GeneratedAudio; // v310 sid：Kokoro按音色选内置说话人，piper单说话人传0无影响
       final samples = (audio.samples as List).cast<double>();
       if (samples.isEmpty) {
         try {
@@ -589,17 +681,25 @@ class VoicePack {
     return buf.buffer.asUint8List();
   }
 
-  /// 从服务器下载语音包zip并解压（进度回调0~100）
-  static Future<Map> download(void Function(double p)? onProgress) async {
+  /// 从服务器下载语音包zip并解压（进度回调0~100）；vid 默认当前音色
+  static Future<Map> download(void Function(double p)? onProgress,
+      [String? vid]) async {
     try {
+      vid ??= await voiceId();
+      final kokoro = isKokoro(vid);
       final server = await AuthStore.serverUrl();
       final tk = await AuthStore.token();
       if (server.isEmpty || tk.isEmpty) return {"ok": false, "msg": "未登录"};
-      final info = await AuthApi.ttsModelInfo();
+      final info = kokoro
+          ? await AuthApi.ttsModelInfoKokoro()
+          : await AuthApi.ttsModelInfo();
       if (info["ok"] != true) return {"ok": false, "msg": "服务器未放置语音包"};
       final total = (info["size"] as num?)?.toDouble() ?? 0;
       final client = http.Client();
-      final req = http.Request("GET", Uri.parse("$server/api/tts/model"))
+      final req = http.Request(
+          "GET",
+          Uri.parse(
+              "$server/api/tts/model${kokoro ? '/kokoro' : ''}")) // v310 Kokoro独立端点
         ..headers["Authorization"] = "Bearer $tk";
       final resp = await client.send(req).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
@@ -607,7 +707,8 @@ class VoicePack {
         return {"ok": false, "msg": "HTTP ${resp.statusCode}"};
       }
       final base = await getApplicationDocumentsDirectory();
-      final zipPath = '${base.path}/tts-model.zip';
+      final zipPath =
+          '${base.path}/${kokoro ? 'tts-model-kokoro' : 'tts-model'}.zip';
       final f = File(zipPath);
       if (f.existsSync()) f.deleteSync();
       final sink = f.openWrite();
@@ -620,8 +721,8 @@ class VoicePack {
       await sink.flush();
       await sink.close();
       client.close();
-      // 解压到 tts_model/（先清旧目录）
-      final dir = '${base.path}/tts_model';
+      // 解压到对应音色目录（先清旧目录）
+      final dir = '${base.path}/${_dirOf(vid)}';
       try {
         Directory(dir).deleteSync(recursive: true);
       } catch (_) {}
@@ -638,23 +739,29 @@ class VoicePack {
       try {
         f.deleteSync();
       } catch (_) {}
-      // espeak-ng-data 子目录在zip里是带路径的，上面拍平会破坏它——重新处理：zip内保留相对路径
+      // 换包后引擎需按新目录重建
       _inited = false;
       _broken = false;
+      _engVoice = null;
+      try {
+        _tts?.free();
+      } catch (_) {}
+      _tts = null;
       return {"ok": true, "msg": "语音包已安装"};
     } catch (e) {
       return {"ok": false, "msg": "$e"};
     }
   }
 
-  static Future<void> remove() async {
+  static Future<void> remove([String? vid]) async {
     try {
-      final d = await dirPath();
+      final d = await dirPath(vid);
       Directory(d).deleteSync(recursive: true);
     } catch (_) {}
     _tts = null;
     _inited = false;
     _broken = false;
+    _engVoice = null;
   }
 }
 
