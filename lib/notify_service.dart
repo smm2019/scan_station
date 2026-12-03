@@ -151,6 +151,10 @@ class NotifyService {
     // ① 系统TTS
     if (await ttsAvailable()) {
       try {
+        VoicePack.stop(); // v308防双播：清离线真人音残留
+        try {
+          _digPlayer?.stop();
+        } catch (_) {}
         await _tts.setSpeechRate(await Reminds.speechRate());
         await _tts.stop();
         await _tts.speak(text);
@@ -158,6 +162,10 @@ class NotifyService {
       } catch (_) {}
     }
     // ② 离线引擎（sherpa-onnx，模型包从局域网服务器下载一次）
+    // v308防双播：先清拼播残留——连点试听/语速滑杆时上一条数字音还在放，真人音一起头即两路同响
+    try {
+      _digPlayer?.stop();
+    } catch (_) {}
     final off = await VoicePack.speak(text);
     if (off) return true;
     // ③ 预置数字拼播（APK自带wav，数字/件/十百千逐字连播）
@@ -441,27 +449,41 @@ class VoicePack {
       } catch (_) {} // Dart层可恢复的加载失败：撤哨兵不误判
       return false;
     }
+    // v308 双播根因修复：合成成功并发起播放后【即算播报成功】，绝不 await「播放完成事件」。
+    // 旧写法 await onPlayerComplete.first，而本工业机上该事件不可靠（同文件旧注释实锤"完成事件竞态"）：
+    // 真人音频正在放、事件却不来 → 后续清理步骤出错 → 掉进 catch 误判"合成失败"返回 false
+    // → 上层再放一遍数字拼播 = 真人音色与数字音色同时响。改为与数字拼播同款"即发即播"。
+    bool started = false; // 一旦发起播放，本次即视为播成，不再回退数字拼播（防叠音）
     try {
       final speed = (0.5 + (await RemindPrefs.rateVal()) * 1.1).clamp(0.6, 2.0);
       final audio =
           _tts.generate(text: text, speed: speed) as sherpa.GeneratedAudio;
       final samples = (audio.samples as List).cast<double>();
-      if (samples.isEmpty) return false;
+      if (samples.isEmpty) {
+        try {
+          sent?.deleteSync();
+        } catch (_) {}
+        return false;
+      }
       final dir = await getTemporaryDirectory();
       final wav = '${dir.path}/vp_${DateTime.now().millisecondsSinceEpoch}.wav';
       File(wav)
           .writeAsBytesSync(_pcmToWav16(samples, (_tts.sampleRate as int)));
       await _player.stop();
       await _player.setReleaseMode(ReleaseMode.stop);
-      await _player.play(DeviceFileSource(wav));
-      await _player.onPlayerComplete.first
-          .timeout(const Duration(seconds: 8), onTimeout: () {});
-      try {
-        File(wav).deleteSync();
-      } catch (_) {}
+      // 只等「发起播放」本身（3秒兜底防卡死），不等播完：播完事件在本机不可靠
+      await _player
+          .play(DeviceFileSource(wav))
+          .timeout(const Duration(seconds: 3), onTimeout: () {});
+      started = true;
       try {
         sent?.deleteSync();
-      } catch (_) {} // 成功：撤哨兵
+      } catch (_) {} // 已出声：撤哨兵
+      unawaited(Future<void>.delayed(const Duration(seconds: 30), () {
+        try {
+          File(wav).deleteSync(); // 延后清理临时音频，避免边播边删
+        } catch (_) {}
+      }));
       return true;
     } catch (e) {
       try {
@@ -469,7 +491,7 @@ class VoicePack {
       } catch (_) {} // Dart异常可恢复：撤哨兵，不误判崩溃
       debugPrint('[voicepack] 合成失败：$e');
       LocalLog.op('语音合成失败', '$e');
-      return false;
+      return started; // v308：已出声则按成功返回，绝不再叠一层数字拼播
     }
   }
 
