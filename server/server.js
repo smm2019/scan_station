@@ -516,14 +516,52 @@ function loadDb() {
     {
       const _fullL = {};
       for (const x of d.ledger || []) { const l = String(x.l || ''); if (/^NB\d{2}-[A-Z]-\d+-/.test(l)) _fullL[String(x.c || '').toUpperCase()] = l.toUpperCase(); }
-      let _gf = 0;
+      let _gf = 0, _gfSkip = 0;
       for (const s of Object.values(d.scanlog || {})) {
         if (s.cx) continue;
         const gl = String(s.gl || '');
         if (!gl || /^NB\d{2}-[A-Z]-\d+-/.test(gl)) continue; // 空值不动（无证据），已是完整格位不动
-        if (_fullL[String(s.code || '').toUpperCase()]) { s.gl = _fullL[String(s.code || '').toUpperCase()]; _gf++; }
+        const _f = _fullL[String(s.code || '').toUpperCase()];
+        if (!_f) continue;
+        // ㉖v311 与推送侧 _glAlignOk 同款守卫：地面模式(wt=1)流水不得按账本对齐成来料区 NB04-*。
+        //   两套编号语义互斥（NB04-A-01-066=排01·位066 / 粗码 A12=区A·排12），转入合并窗口内账本仍持
+        //   旧 NB04 值，回填即凭空造出"地面模式登记来料区"假事实（12-04 N26L030244 误报根因）。
+        //   留粗码原样，待账本合并后自然升格；不臆造、不改写现场原始证据。
+        if (Number(s.wt) === 1 && /^NB04-/.test(_f)) { _gfSkip++; continue; }
+        s.gl = _f; _gf++;
       }
       if (_gf) { added = true; console.log('[migrate] 流水初始货位自愈：' + _gf + ' 条粗码已按账本对齐完整格位'); }
+      if (_gfSkip) console.log('[migrate] 流水初始货位自愈：跳过 ' + _gfSkip + ' 条地面模式流水（账本值为来料区 NB04，对齐会伪造现场货位）');
+    }
+    // ㉖v311 染色 hist 存量清洗：清掉 v85b 旧对齐逻辑伪造出来的"♻ 曾被采集（已被覆盖）"灰节点。
+    //   判据（四条同时成立，全库实测命中 28 键 / 43 条，无一例真覆盖被误伤）：
+    //     ① 该行是地面模式流水 wt=1；② hist.gl 是来料区 NB04-*；
+    //     ③ hist.t === 活跃行.t 毫秒全同；④ 活跃行 gl 不是 NB04-*。
+    //   ③ 是"服务器就地改写而非人工重扫"的铁证：流水主键 k = code|batch|scanTime.ms，真·重新扫码
+    //     必然产生新的 k（新键），绝不会落进同一行的 hist。故①②③同时成立只可能是染色。
+    //   ④ 排除唯一可能的合法同形："人在 NB04 记录上就地改数量"（此时活跃行仍是 NB04）——实测全库
+    //     wt=1 && gl=NB04-* 的活跃流水 = 0 条，④ 恒真，保留它只为将来不误删真实审计条目。
+    //   注意：活跃行 gl 是粗码（C12/B15/D11/E7，共 6 条，多为已作废行）同样属染色，不得当作
+    //     "非 NB02/NB03 就跳过"——首版窄判据实测漏清 10 条，回归测试抓出后放宽。
+    //   全量核查结论（12-04 取证）：全库 wt=1 且 hist.gl=NB04-* 共 43 处，t 全同 43 / t 不同 0；
+    //     活跃流水中 wt=1 && gl=NB04-* = 0 条。即 v289 告警上线至今**未抓到过一例真提交**，
+    //     11-28 N26K280184 与 12-04 N26L030244 两次全是本染色缺陷所致（同源，非两起事故）。
+    //   只清 hist 展示层（现场原始证据的其余字段一律不动），账本/数量/货位均无需修数。
+    //   幂等：清完即不再命中；新缺陷已在推送侧 _glAlignOk 断源，不会再产生。
+    {
+      let _hg = 0, _hk = 0; const _hs = [];
+      for (const [k, s] of Object.entries(d.scanlog || {})) {
+        if (Number(s.wt) !== 1 || !Array.isArray(s.hist) || !s.hist.length) continue;
+        if (/^NB04-/.test(String(s.gl || '').toUpperCase())) continue; // 判据④：活跃行本身是来料区则不动（防误删合法审计）
+        const _before = s.hist.length;
+        const _keep = s.hist.filter((h) => !(h && /^NB04-/.test(String(h.gl || '').toUpperCase()) && Number(h.t) === Number(s.t)));
+        const _gone = _before - _keep.length;
+        if (!_gone) continue; // 无染色条目：整行不动（连引用都不换，防无谓落盘）
+        if (_keep.length) s.hist = _keep; else delete s.hist; // 清空则删字段，与 v227 去噪段同款口径
+        _hg += _gone; _hk++;
+        if (_hs.length < 8) _hs.push(String(s.code || '?') + '@' + String(s.gl || '') + '×' + _gone);
+      }
+      if (_hk) { added = true; console.log('[migrate] 染色 hist 自愈：清除 ' + _hg + ' 条伪造覆盖留痕（' + _hk + ' 个流水键）：' + _hs.join(' ; ')); }
     }
     // ㉖v85c 地面入库账本自愈：旧版PDA地面模式"选区自动落格"是死代码（选区在调用前已被清空），
     // 扫完只留粗码流水（gl=H9）、账本无行 → 网页⚠未登记且库存查无（实测 N26J230458/459 19:53 两框）。
@@ -6115,17 +6153,34 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
             v.hist = h.slice(0, 3);
           } }
         db.scanlog = Object.assign(_sl, snap); // 增量合并：只覆盖本次推送的键，别台设备的流水保留
+        // ㉖v311 PDA 原始 gl 快照（必须在下方对齐段之前取，对齐会就地改写 v.gl）：
+        //   v289/v120b/v100 三处体检判的是"操作员在现场提交了什么货位"，读对齐后的值 = 把服务器自己
+        //   算出来的货位栽给操作员。12-04 09:14 实锤 N26L030244/247（同批 8 框只这 2 框中招）：
+        //   PDA 推的是地面粗码 A12，服务器 v85b 分支②按【账本里转入前的旧值】对齐成 NB04-A-01-066
+        //   （账本合并 09:14:17 才到，比对齐晚 2 秒，正落在 PDA 30 秒防抖窗内），v289 于是误判
+        //   "宋明明在地面模式提交了来料区货位"→ ghost_out 必达推本人+管理员；随后 PDA 推来正确的
+        //   NB03-A-12-05，v205 又把服务器写的 NB04 记成 hist"曾被采集（已被覆盖）"→ 网页灰节点谎报。
+        //   决定性证据：hist[0].t === 活跃行.t === 1796346854699（k 含 scanTime.ms，真重扫必换键），
+        //   两值仅 gl 不同，且 ops 留痕「地面登记NB04 09:14:15」早于「账本合并diff 09:14:17」。
+        //   修法：行为归因一律读 _origGl（PDA 原样），对齐结果只用于展示/检索，不参与体检判定。
+        const _origGl = new Map(Object.entries(snap).map(([k, v]) => [k, String(v.gl || '')]));
         // v85b gl粗码实时对齐（v84防降级超集）：推送gl非完整格位时——①库里已是完整格位→保留库内值（防旧缓存打回）
         // ②库内也没有但账本同码有完整格位（网页补录过）→ 直接升级，PDA再推粗码也不会让⚠未登记复现
         const _isFullGl = (g) => /^NB\d{2}-[A-Z]-\d+-/.test(String(g || ''));
+        // ㉖v311 对齐回填守卫：来料区码 NB04-* 虽也匹配 _isFullGl，但与地面模式是两套编号语义
+        //   （NB04-A-01-066 = 排01·位066；地面粗码 A12 = 区A·排12）。"一楼登记→二楼转入"的合并窗口里
+        //   账本仍持有旧 NB04 值，回填进 wt=1 流水即凭空造出"地面模式登记来料区"的假事实。
+        //   wt≠1（来料登记 wt=2 的 gl 本就是 NB04-*、AGV wt=0 不用 gl）不受影响，v85b 原行为保持。
+        //   跳过后粗码原样留存，待账本合并后的下一轮同步自然升到 NB03 完整格位（自愈，无需修数）。
+        const _glAlignOk = (wt, full) => !(Number(wt) === 1 && /^NB04-/.test(String(full || '').toUpperCase()));
         let _glIdx = null;
         for (const [k, v] of Object.entries(snap)) {
           if (_isFullGl(v.gl)) continue;
           const old = db.scanlog && db.scanlog[k];
-          if (old && _isFullGl(old.gl)) { v.gl = old.gl; db.scanlog[k] = v; continue; }
+          if (old && _isFullGl(old.gl)) { if (_glAlignOk(v.wt, old.gl)) { v.gl = old.gl; db.scanlog[k] = v; } continue; }
           if (!_glIdx) { _glIdx = {}; for (const x of db.ledger || []) { const l = String(x.l || ''); if (_isFullGl(l)) _glIdx[String(x.c || '').toUpperCase()] = l.toUpperCase(); } }
           const f = _glIdx[String(v.code || '').toUpperCase()];
-          if (f) { v.gl = f; db.scanlog[k] = v; }
+          if (f && _glAlignOk(v.wt, f)) { v.gl = f; db.scanlog[k] = v; }
         }
         // ㉖v227 hist 去噪断根（用户 11-23 实锤 N26K230060：全链路 3 条"♻曾被采集"与活跃行逐字段全同）：
         //   v205 真覆盖判定在前、gl 粗码对齐段在后——AGV 模式推送行 gl=空串 → 与库内完整格位"不同"→ 误产 hist，
@@ -6154,14 +6209,22 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
         // （11-28 N26K280184 实锤：旧版只 console.log，现场只能看橙条猜谜。人以为"转入了"货还在一楼，
         // 通知把"你这条地面登记的货位是来料区=转入没生效+两条正路"直接送到他手机上；
         // 旧版PDA无硬闸仍可能提交→兼容入账保数据不丢+通知兜底可见性，新版PDA源头已掐）
-        { const _w1 = Object.values(snap).filter((v) => Number(v.wt) === 1 && /^NB04-/.test(String(v.gl || '').toUpperCase())); if (_w1.length) { console.log(`[flow-w1nb04] ${u.name} 本批 ${_w1.length} 条地面模式NB04登记（v120d 兼容路径·账本按来料区入账）：${_w1.slice(0, 5).map((v) => v.code + '@' + v.gl).join(' ; ')}`); try { const _lst = _w1.slice(0, 5).map((v) => String(v.code || '')).join('、'); const _msg = `你在「人工地面摆放」提交了来料区货位（${_w1[0].gl}）：该操作不会把货转上二楼，货仍按一楼来料区在账。·货已在二楼：在采集里把货位改成二楼实际位置（地面模式直接输入 NB02-…，或 AGV 模式输 AUTO 分架位）后重存 ·货还在一楼：无需处理，搬上楼后再采集转入。涉及标签：${_lst}`; notify(u.id, 'ghost_out', '⚠️ 地面登记的货位是一楼来料区（转入未生效）：' + _msg, '', { solo: false }); (db.users || []).filter((x) => x.enabled && x.role === 'admin').slice(0, 3).forEach((x) => notify(x.id, 'ghost_out', `⚠️ ${u.name} 地面模式提交了NB04货位（${_w1.length} 条，转入未生效）：${_lst}`, '')); pushOps(u, '地面登记NB04', _w1.length + ' 条', _w1.slice(0, 5).map((v) => v.code + '@' + v.gl).join(' ; ')); } catch (_) {} } }
+        // ㉖v311 判定改读 _origGl（PDA 原始货位）而非对齐后的 v.gl：本条语义是"操作员在现场提交了什么"，
+        //   是【行为归因】告警。对齐后的 gl 是服务器自己按账本算出来的，把它当行为证据 = 服务器给自己
+        //   写的值栽赃给操作员。12-04 09:14 实锤 N26L030244/247 两框误报（同批 8 框其余 6 框因时序侥幸未中）：
+        //   PDA 推粗码 A12，对齐段按转入前的账本旧值填成 NB04-A-01-066，本条即误判并推 ghost_out 必达。
+        //   真旧版 PDA 提交 NB04 完整格位时 _origGl 就是 NB04，照报不误——只砍误报，不放过真问题。
+        { const _w1 = Object.entries(snap).filter(([k, v]) => Number(v.wt) === 1 && /^NB04-/.test(String(_origGl.get(k) || '').toUpperCase())).map(([, v]) => v);
+          if (_w1.length) { const _og = (v) => String(_origGl.get(v.k) || v.gl || ''); console.log(`[flow-w1nb04] ${u.name} 本批 ${_w1.length} 条地面模式NB04登记（v120d 兼容路径·账本按来料区入账）：${_w1.slice(0, 5).map((v) => v.code + '@' + _og(v)).join(' ; ')}`); try { const _lst = _w1.slice(0, 5).map((v) => String(v.code || '')).join('、'); const _msg = `你在「人工地面摆放」提交了来料区货位（${_og(_w1[0])}）：该操作不会把货转上二楼，货仍按一楼来料区在账。·货已在二楼：在采集里把货位改成二楼实际位置（地面模式直接输入 NB02-…，或 AGV 模式输 AUTO 分架位）后重存 ·货还在一楼：无需处理，搬上楼后再采集转入。涉及标签：${_lst}`; notify(u.id, 'ghost_out', '⚠️ 地面登记的货位是一楼来料区（转入未生效）：' + _msg, '', { solo: false }); (db.users || []).filter((x) => x.enabled && x.role === 'admin').slice(0, 3).forEach((x) => notify(x.id, 'ghost_out', `⚠️ ${u.name} 地面模式提交了NB04货位（${_w1.length} 条，转入未生效）：${_lst}`, '')); pushOps(u, '地面登记NB04', _w1.length + ' 条', _w1.slice(0, 5).map((v) => v.code + '@' + _og(v)).join(' ; ')); } catch (_) {} } }
         // ㉖v120b 来料区停用期误扫体检（流水层·只留痕不回改）：receivingOn=0 时 gl=NB04-* 的采集流水照常入库
         // （流水=现场原始证据铁律），但账本源头闸已拒其上账——留痕点名设备与操作人，供追查"开关关了怎么还扫上"的幽灵流水；
         // PDA 侧已同步从入口闸住（locs?recv=1 下发开关+未启用即中止保存），本条为旧版 PDA/竞态窗口的兜底可见性。
         if (!receivingOn()) {
           // ㉖v199e 只判【本次新流入】（键不在服务器 ∪ 扫码 24 小时内）：旧版把 PDA 每次全量回灌的历史 NB04 流水
           // 当"停用期流入"重报——11-17 实锤同一 3 框（11-07 扫、11-08 已出库）留痕 239 次，把真幽灵流水淹没在复读噪声里。
-          const _rOff = Object.entries(snap).filter(([k, v]) => /^NB04-/.test(String(v.gl || '').toUpperCase()) && _newKeys.has(k) && (v.t || 0) > Date.now() - 24 * 3600e3);
+          // ㉖v311 同 v289：判 _origGl（PDA 原样），防服务器对齐把 NB04 染进非来料流水后误报"停用期流入"。
+          //   来料登记（wt=2）的 NB04 是 PDA 原样提交，照常命中；wt=1 粗码被旧对齐逻辑染成的 NB04 不再误报。
+          const _rOff = Object.entries(snap).filter(([k, v]) => /^NB04-/.test(String(_origGl.get(k) || v.gl || '').toUpperCase()) && _newKeys.has(k) && (v.t || 0) > Date.now() - 24 * 3600e3);
           if (_rOff.length) { console.log(`[recv-off] ⚠ ${u.name} 来料区停用期流入 ${_rOff.length} 条 NB04 流水：${_rOff.slice(0, 5).map(([, v]) => v.code + '@' + v.gl).join(' ; ')}`); try { pushOps(u, '来料区停用期误扫', _rOff.length + ' 条 NB04 流水（账本已拒未上账）', _rOff.slice(0, 5).map(([, v]) => String(v.code || '?') + '@' + v.gl).join(' ; ')); } catch (_) {} }
         }
         for (const s of Object.values(snap)) { feedDict(s.pn, s.nm, '采集流水'); feedMitem(s.pn, s.mc, '采集流水'); } // ㉒G7 字典沉淀；㉖v98c 物料号同步沉淀
@@ -9942,6 +10005,21 @@ return send(res, 200, {
           }
           if (!clean.length) return send(res, 400, { ok: false, msg: '至少一行有效的零件号+数量' });
           if (clean.length > 20) return send(res, 400, { ok: false, msg: '一张单最多20行' });
+          // ㉖v313 同零件号重复行软闸（12-04 LL2026112917061297 死锁实锤的源头预防）：
+          //   一张单里同一零件号出现≥2行 = 行级操作（扫码/跳过/撤扫/转单）在旧端按零件号定位时
+          //   必然歧义（PDA 选中模型也是按零件号，点哪张卡都同时选中两行），一旦其中一行到终态
+          //   另一行即死锁。绝大多数是同零件重复添加的误操作（本单两行 qty 完全相同=重复提交特征）。
+          //   软闸口径对齐 v235：首次 409 给看，端上确认后带 confirmDupPart=1 复提交直通；
+          //   确有分批领用需求（不同数量/不同批次）也走确认即可，不硬堵现场。
+          {
+            const _pc = {};
+            for (const c0 of clean) { const k = String(c0.partNo).toUpperCase(); (_pc[k] = _pc[k] || []).push(c0); }
+            const _multi = Object.entries(_pc).filter(([, v]) => v.length > 1);
+            if (_multi.length && b.confirmDupPart !== 1 && b.confirmDupPart !== true) {
+              const _same = _multi.some(([, v]) => { const q0 = Math.round(Number(v[0].qty) || 0); return v.every((x) => Math.abs((Number(x.qty) || 0) - q0) <= 1); });
+              return send(res, 409, { ok: false, code: 'dup_part_row', msg: `同一零件号在单内出现多行：${_multi.map(([p, v]) => p + '×' + v.length + '行').join('、')}。${_same ? '各行数量相同，疑似重复添加——请删除多余行合并为一行。' : ''}如确需分批领用（不同数量/不同批次），请确认后再提交一次` });
+            }
+          }
           // ㉖v235 重复下单软提示（用户 11-23 实锤胡志文 34 秒双单空转+24h 内 4 组同类组合）：
           //   同人+同零件+同数量(±1件容 FIFO 核准微差) 10 分钟内已有活跃单(非取消/非拒) → 拦一次给看。
           //   合法重复（补框/被拒重开）带 confirmDup=1 复提交直通；旧版端不带此字段=零变化。
@@ -10139,6 +10217,21 @@ return send(res, 200, {
           // issued 统一为 [{c:标签, q:件数}]，兼容旧数据纯字符串（按0件计）
           const normIssued = (i) => (i.issued || []).map(x => typeof x === 'string' ? { c: x, q: 0 } : Object.assign({ c: String(x.c || ''), q: Number(x.q) || 0 }, x.l ? { l: String(x.l) } : {}, x.b ? { b: String(x.b) } : {}, x.f ? { f: String(x.f) } : {}, x.pid ? { pid: String(x.pid) } : {}, x.n ? { n: String(x.n) } : {}, x.e ? { e: 1, by: x.by || '', why: x.why || '' } : {})); // ㉖v92c 保留 l：旧版丢字段致出库流水原货位空白；㉖v94q 保留 b/f/pid/n：撤扫复挂要还原批次与托号，否则账本批次被清空→FIFO排序退化成按货位、同托归并失效
           const issuedQty = (i) => normIssued(i).reduce((s, e) => s + e.q, 0);
+          // ㉖v313 行级动作的取行 helper（12-04 LL2026112917061297 死锁实锤）：
+          //   旧实现一律 items.find(i => i.partNo === b.partNo) = 取【第一行】。物料员同零件号下两行时
+          //   （现场确实发生：8894086396 ×2 行各 239），行0 转 MES 后，扫码/跳过/撤扫永远命中行0 →
+          //   "已转MES不可补扫/不可跳过"，而行1 永远无人能收尾；关闭闸又因"已有行转MES"拒绝、
+          //   其指引的出路（剩余行转单或跳过）恰被本缺陷堵死 = 死锁。
+          //   修法：端上带 rowIdx（行下标）时优先按它取行；未带（旧版 PDA）时回退【第一个未终态行】——
+          //   同零件号多行场景下，未终态行才是唯一合法操作目标，语义无歧义；单行单（全库 1092/1093）
+          //   行为与旧版逐字一致（该行即第一行），零回归。
+          const rowOf = (pn) => {
+            const idx = Number(b.rowIdx);
+            if (Number.isFinite(idx) && b.rowIdx !== null && b.rowIdx !== '' && r.items[idx] && String(r.items[idx].partNo || '') === String(pn || '')) return r.items[idx];
+            const pend = (r.items || []).filter((i) => String(i.partNo || '') === String(pn || '') && !i.transferred && !i.skipped);
+            if (pend.length) return pend[0];
+            return (r.items || []).find((i) => String(i.partNo || '') === String(pn || ''));
+          };
           // 全部行到达终态（已转/已跳过）→ 已备齐，通知含短装明细
           const finalize = () => {
             if (!(r.status === 'accepted' && r.items.every(i => i.transferred || i.skipped))) return;
@@ -10278,7 +10371,7 @@ return send(res, 200, {
                 hpush(`⚠️ 账本零件号不符应急旁路：框 ${code} 账本零件 ${_pnSelf.p} ≠ 所选行 ${b.partNo}（${u.name}${String(b.why || '').trim() ? '：' + String(b.why || '').trim() : ''}）`);
               }
             }
-            const target = r.items.find(i => i.partNo === b.partNo);
+            const target = rowOf(b.partNo); // ㉖v313 行下标优先+未终态回退（同零件号多行死锁修复）
             if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
             if (target.transferred) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已转MES出库（实发${issuedQty(target)}件），不可再补扫；多叫下来的框请人工返架回库，或走「直调」页出库，或留待下次开单领用` });
             // ㉖v94p 严格FIFO发料闸（用户要求"设置fifo建议只能扫建议中的码"）：
@@ -10386,7 +10479,7 @@ return send(res, 200, {
             // ㉖v82 撤扫（转单确认窗取消勾选=不发的框）：从 issued 移除该码 + 账本复挂原位 + 清墓碑——scan 的对称逆操作
             if (!isWh) return send(res, 403, { ok: false, msg: '仅仓管员可操作' });
             if (r.status !== 'accepted') return send(res, 400, { ok: false, msg: `当前状态[${r.status}]不可撤扫` });
-            const target = r.items.find(i => i.partNo === b.partNo);
+            const target = rowOf(b.partNo); // ㉖v313 行下标优先+未终态回退（同零件号多行死锁修复）
             if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
             if (target.transferred) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已转MES，不可撤扫` });
             const code = String(b.barcode || '').trim().toUpperCase();
@@ -10558,7 +10651,7 @@ return send(res, 200, {
             // 行级跳过：仓库无货，0件转单，等下次补货可另开单
             if (!isWh) return send(res, 403, { ok: false, msg: '仅仓管员可跳过' });
             if (r.status !== 'accepted') return send(res, 400, { ok: false, msg: `当前状态[${r.status}]不可跳过` });
-            const target = r.items.find(i => i.partNo === b.partNo);
+            const target = rowOf(b.partNo); // ㉖v313 行下标优先+未终态回退（同零件号多行死锁修复）
             if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
             if (target.transferred) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已转MES，不可跳过` });
             if (target.skipped) return send(res, 200, { ok: true, req: reqView(r) }); // 幂等

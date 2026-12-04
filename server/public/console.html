@@ -332,6 +332,16 @@ async function newReqGo(btn){ // ㉖v128 框数→件数换算（对齐 PDA requ
    btn.disabled=false;
    if(j2.ok){T('✅ 已提交 '+(j2.req&&j2.req.no||''),1);$('#mask').classList.add('hide');pgReqs()}else T('❌ '+(j2.msg||'失败'));return;
   }
+  // ㉖v313 同零件号多行软拦（服务器权威）：一张单同零件号≥2行时行级操作必歧义、一行终态另一行死锁（12-04 实锤）。
+  //   疑似重复添加→取消回去删行合并；确需分批领用→确认后带 confirmDupPart 重提直通
+  if(j&&j.code==='dup_part_row'){
+   btn.disabled=false;
+   if(!confirm('⚠ '+(j.msg||'同一零件号在单内出现多行')+'\n\n疑似重复添加请点「取消」回去删除多余行合并为一行；确需分批领用（不同数量/批次）请点「确定」再次提交。'))return;
+   btn.disabled=true;
+   const j2=await api('/api/requisitions',{method:'POST',body:{items,remark:$('#nrm').value.trim(),assigneeId:$('#nasg').value,needDate:$('#nnd').value,rush:$('#nrush').checked,confirmDupPart:1}});
+   btn.disabled=false;
+   if(j2.ok){T('✅ 已提交 '+(j2.req&&j2.req.no||'')+'（同零件号分批已确认放行）',1);$('#mask').classList.add('hide');pgReqs()}else T('❌ '+(j2.msg||'失败'));return;
+  }
   if(j.ok){T('✅ 已提交 '+(j.req&&j.req.no||'')+(Array.isArray(j.dupWarn)?'（⚠ 与近期单据同需求，已按急料放行）':''),1);$('#mask').classList.add('hide');pgReqs()}else T('❌ '+(j.msg||'失败'))}catch(_){T('提交失败')}btn.disabled=false}
 async function webCancel(k,cx,code){if(!confirm(cx?('作废流水 '+code+'？将同步整框消账并允许重新扫码录入'):('恢复流水 '+code+'？将按原货位重登账本')))return;
  try{const j=await api('/api/scanlog/cancel',{method:'POST',body:{k,cx}});T(j.ok?('✅ '+(j.msg||'完成')):('❌ '+(j.msg||'失败')),2);if(j.ok)flowGo()}catch(_){T('操作失败')}} // ㉖⑫ 概览下钻统一入口：全量重置筛选(含搜索词/我的待办/急料/超时/视图)，杜绝"点进去空白"

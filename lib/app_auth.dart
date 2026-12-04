@@ -245,7 +245,8 @@ class AuthApi {
           bool rush = false,
           String needDate = "",
           bool confirmDup = false,
-          bool confirmThrottle = false}) async =>
+          bool confirmThrottle = false,
+          bool confirmDupPart = false}) async =>
       _req("POST", "/api/requisitions",
           body: {
             "items": items,
@@ -254,7 +255,8 @@ class AuthApi {
             "rush": rush,
             if (needDate.isNotEmpty) "needDate": needDate,
             if (confirmDup) "confirmDup": 1,
-            if (confirmThrottle) "confirmThrottle": 1 // ㉖v264 连开限流确认直通
+            if (confirmThrottle) "confirmThrottle": 1, // ㉖v264 连开限流确认直通
+            if (confirmDupPart) "confirmDupPart": 1 // ㉖v313 同零件号多行确认直通
           },
           token: await AuthStore.token());
 

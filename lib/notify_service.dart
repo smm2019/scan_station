@@ -152,9 +152,9 @@ class NotifyService {
     if (await ttsAvailable()) {
       try {
         VoicePack.stop(); // v308防双播：清离线真人音残留
-        try {
-          _digPlayer?.stop();
-        } catch (_) {}
+        // ㉖v312 同步 try 接不住异步错误：拼播播放器是 ReleaseMode.release，播完即自动释放，
+        //   下次播报这里的 stop() 打在已释放播放器上必报 -38，旧写法 Future 无人接收→未捕获上报
+        _digPlayer?.stop().catchError((Object _) {});
         await _tts.setSpeechRate(await Reminds.speechRate());
         await _tts.stop();
         await _tts.speak(text);
@@ -163,9 +163,7 @@ class NotifyService {
     }
     // ② 离线引擎（sherpa-onnx，模型包从局域网服务器下载一次）
     // v308防双播：先清拼播残留——连点试听/语速滑杆时上一条数字音还在放，真人音一起头即两路同响
-    try {
-      _digPlayer?.stop();
-    } catch (_) {}
+    _digPlayer?.stop().catchError((Object _) {}); // ㉖v312 同上行：异步错误须由 Future 自带守卫接收
     final off = await VoicePack.speak(text);
     if (off) return true;
     // ③ 预置数字拼播（APK自带wav，数字/件/十百千逐字连播）
@@ -352,10 +350,10 @@ class NotifyService {
       final wav = '${dir.path}/sp_${DateTime.now().microsecondsSinceEpoch}.wav';
       File(wav).writeAsBytesSync([...head.buffer.asUint8List(), ...body]);
       final p = _digPlayer ??= AudioPlayer();
-      await p.stop();
+      // ㉖v312 同离线路径：stop 报 -38（已释放播放器）不得中断本次拼播（旧写法掉外层 catch 致整段静默）
+      await p.stop().catchError((Object _) {});
       await p.setReleaseMode(ReleaseMode.release);
-      unawaited(
-          p.play(DeviceFileSource(wav)).catchError((_) {}) as Future<void>);
+      unawaited(p.play(DeviceFileSource(wav)).catchError((_) {})); // ㉖v312 顺手清掉冗余 cast（analyze 唯一 info）
       return true; // 即发即播：不await完成事件，UI按钮不再被卡
     } catch (e) {
       debugPrint('[拼播失败] $e');
@@ -617,12 +615,14 @@ class VoicePack {
       final wav = '${dir.path}/vp_${DateTime.now().millisecondsSinceEpoch}.wav';
       File(wav)
           .writeAsBytesSync(_pcmToWav16(samples, (_tts.sampleRate as int)));
-      await _player.stop();
+      await _player.stop().catchError((Object _) {}); // ㉖v312 已释放播放器的 stop 报 -38 不中断本次播报（旧写法掉 catch 误判合成失败）
       await _player.setReleaseMode(ReleaseMode.stop);
       // 只等「发起播放」本身（3秒兜底防卡死），不等播完：播完事件在本机不可靠
-      await _player
-          .play(DeviceFileSource(wav))
-          .timeout(const Duration(seconds: 3), onTimeout: () {});
+      // ㉖v312 先挂守卫再 await 超时：timeout 丢弃等待后，原生迟到的错误（MEDIA_ERROR -38 等）
+      //   仍有 catchError 接收，不再逃逸成「未捕获」上报（12-03 PDA-17977 四条空堆栈实锤）
+      final pf = _player.play(DeviceFileSource(wav));
+      pf.catchError((Object _) {});
+      await pf.timeout(const Duration(seconds: 3), onTimeout: () {});
       started = true;
       try {
         sent?.deleteSync();
@@ -645,7 +645,9 @@ class VoicePack {
 
   static void stop() {
     try {
-      _player.stop();
+      // ㉖v312 同步 try 接不住异步错误：stop() 的 Future 必须自带守卫，
+      //   否则已释放播放器报 -38 时错误无人接收，逃逸成「未捕获」上报（12-03 实锤第二条路径）
+      _player.stop().catchError((Object _) {});
     } catch (_) {}
   }
 

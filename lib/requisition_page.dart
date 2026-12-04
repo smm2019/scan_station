@@ -556,6 +556,36 @@ class _RequisitionPageState extends State<RequisitionPage>
           confirmThrottle: true);
       if (!mounted) return;
     }
+    // ㉖v313 同零件号多行软拦（服务器权威）：一张单同零件号≥2行时行级操作必歧义（PDA 选中模型
+    //   按零件号，点哪张卡都同时选中两行；一行到终态另一行即死锁，12-04 实锤）。首次 409 给看，
+    //   确属分批领用（不同数量/批次）确认后带 confirmDupPart 直通；多数情况是重复添加应删行合并。
+    if (r["_status"] == 409 && r["code"] == "dup_part_row") {
+      if (!mounted) return;
+      final goP = await showDialog<bool>(
+          context: context,
+          builder: (dc) => AlertDialog(
+                  title: const Text("⚠ 同零件号出现多行"),
+                  content: Text(
+                      "${r["msg"] ?? "同一零件号在单内有多行"}\n\n疑似重复添加请点「取消」回去删行合并；确需分批领用点「仍然提交」。",
+                      style: const TextStyle(fontSize: 13)),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dc, false),
+                        child: const Text("取消（回去删行合并）")),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(dc, true),
+                        child: const Text("确需分批，仍然提交")),
+                  ]));
+      if (goP != true) return;
+      if (!mounted) return;
+      r = await AuthApi.reqCreate(
+          res["items"] as List<Map>, res["remark"]?.toString() ?? "",
+          assigneeId: res["assigneeId"]?.toString() ?? "",
+          rush: res["rush"] == true,
+          needDate: res["needDate"]?.toString() ?? "",
+          confirmDupPart: true);
+      if (!mounted) return;
+    }
     // ㉖v235 重复下单软拦：服务器判 10 分钟内同人同零件同数量 → 弹明细确认，确属补料再带 confirmDup 重提
     if (r["_status"] == 409 && r["code"] == "dup_req" && r["dups"] is List) {
       final dups = List<Map>.from(r["dups"] as List);
