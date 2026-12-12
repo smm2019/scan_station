@@ -1825,8 +1825,8 @@ class _InvScanPageState extends State<_InvScanPage> {
           // 首选按货位账本中"该标签"的登记格位精确归位（账本一框一位，同零件两框各归 -03/-05，
           // 修旧版按零件号归位把两框全堆第一格 → 一格虚盈他格虚亏）；账本查无再按零件号台账轮转兜底
           String effLoc = _curLoc;
+          String? tagLoc; // ㉖v314 提升到外层：范围外文案需引用账本落位
           if (_curLoc.isEmpty && _curZone.isNotEmpty) {
-            String? tagLoc;
             try {
               final up0 = code.trim().toUpperCase();
               var spHits = await _globalIsar.shelfPlacements.filter().goodsCodeEqualTo(code).findAll();
@@ -1880,13 +1880,20 @@ class _InvScanPageState extends State<_InvScanPage> {
             if (allRows.isNotEmpty && !allRows.any((e) => invLocInScope(e.locCode, scope))) {
               outScope = true;
               rec.flag = 6;
-              rec.remark = "台账登记于${allRows.map((e) => e.locCode).take(3).join("、")}${allRows.length > 3 ? "等" : ""}（未盘点货架）";
-              judge = InvJudge(6, "cyan", "范围外：「${rec.partNo}」登记在未盘点货架，已记录待核对");
+              // ㉖v311 账本/盘点位有实落位时点名实位——修"台账登记于X"被误读成本框在X
+              // （实锤案例：框实际在NB03-A-16，基准账仍指NB02-C-03-2F等旧登记位）
+              final bookLocs = "${allRows.map((e) => e.locCode).take(3).join("、")}${allRows.length > 3 ? "等" : ""}";
+              final realLoc = tagLoc ?? (_curLoc.trim().isNotEmpty ? _curLoc.trim().toUpperCase() : null);
+              rec.remark = realLoc != null
+                  ? "账本在架 @$realLoc，基准台账登记于$bookLocs（未盘点货架）——疑基准版本旧，先核基准再定盘位"
+                  : "台账登记于$bookLocs（未盘点货架）";
+              judge = InvJudge(6, "cyan", realLoc != null
+                  ? "范围外：账本在架 @$realLoc，基准登记在未盘点货架$bookLocs，疑基准旧"
+                  : "范围外：「${rec.partNo}」登记在未盘点货架，已记录待核对");
             }
           }
           if (outScope) {
-            // 范围外：保持 flag6，不进盘盈亏
-            judge = InvJudge(6, "cyan", "范围外：「${rec.partNo}」登记在未盘点货架，已记录待核对");
+            // 范围外：保持 flag6，不进盘盈亏（v311 起 judge/remark 已在判定处生成，不再覆盖）
           } else if (bookHit.isEmpty && !locHit.isEmpty && widget.task.invBookKey.isNotEmpty) {
             //货位台账有、总账没有 → 双基准矛盾，按账外料口径记，并备注
             rec.flag = 3;
