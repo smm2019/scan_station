@@ -101,6 +101,14 @@ function xmlWellFormed(file) {
       { type: 'inbound', fromLoc: 'NB02-CK-05', code: 'BX1', state: '完成', at: now - 3 * D, sentAt: now - 3 * D, updAt: now - 3 * D, wmsTask: 'T2' },
       { type: 'inbound', fromLoc: 'NB02-CK-06', code: 'BX5', state: '失败', at: now - 1 * D, sentAt: now - 1 * D, updAt: now - 1 * D, err: '超时' },
     ];
+    // ㉚v320 归档主源回归：T9|BX6、T8|BX7 已出队只在归档（旧口径必漏计）；T1|BX2 与队列项同键（双源必去重）；BX8 窗外、BX9 取消态都不计
+    d0.agvArch = [
+      { code: 'BX2', wmsTask: 'T1', state: '完成', at: now - 2 * D - 5e4, finAt: now - 2 * D },
+      { code: 'BX6', wmsTask: 'T9', state: '完成', at: now - 6 * D, finAt: now - 6 * D },
+      { code: 'BX7', wmsTask: 'T8', state: '失败', at: now - 8 * D, finAt: now - 8 * D },
+      { code: 'BX8', wmsTask: 'T6', state: '完成', at: now - 400 * D, finAt: now - 400 * D },
+      { code: 'BX9', wmsTask: 'T7', state: '取消', at: now - 2 * D, finAt: now - 2 * D },
+    ];
     d0.rcsRun = [];
     d0.carEvents = [
       { ts: now - 2 * D, kind: '告警', who: 'AGV06', msg: '障碍物' }, { ts: now - 2 * D + 6e4, kind: '恢复', who: 'AGV06', msg: '恢复' },
@@ -136,6 +144,11 @@ function xmlWellFormed(file) {
     }
     const s1 = await unzipPart(OUT, 'xl/worksheets/sheet1.xml');
     C('R6 看板指标入表（标题/占用率/呆滞 落 sheet1）', /仓 库 运 营 看 板/.test(s1) && /货架占用率/.test(s1) && /呆滞框/.test(s1), '');
+    // ㉚v320 AGV KPI 口径回归：归档主源(T9完成/T8败)+队列补计(T2完成/BX5败)+同键去重(T1双源只计1) → 3/2；旧只数活队列口径=2/1
+    // 布局坑：KPI 值行在标签行上方（server.js 1135-1136），须从标签位置向前取窗口找值
+    const _gi = s1.indexOf('AGV完成/失败');
+    const _gwin = _gi >= 0 ? s1.slice(Math.max(0, _gi - 800), _gi) : '';
+    C('R6b ★★★ AGV KPI=3/2（归档主源+队列补计+双源去重，旧仅队列口径只有 2/1）', _gi >= 0 && />3\/2</.test(_gwin), _gi < 0 ? 'KPI未入表' : 'win=' + _gwin.replace(/\s+/g, ' ').slice(-90));
     const c1 = await unzipPart(OUT, 'xl/charts/chart1_1.xml');
     C('R7 图表 part 为 OOXML 原生 chartSpace（line/bar/pie 之一）', /<c:chartSpace/.test(c1) && /<c:(lineChart|barChart|pieChart)/.test(c1), c1.slice(0, 50));
     // ㉖v201 图例显数据根因回归锁：系列名 <c:tx> 的 c:f 必须指向【单个表头格】，

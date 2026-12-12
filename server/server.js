@@ -1512,8 +1512,10 @@ function buildBoard(F, T, fRaw) {
   const occPct = pct(shelfUsed, shelfTotal);
   // 领料单周期
   let reqN = 0, reqDone = 0; for (const r of db.requisitions || []) { const t = Date.parse(r.createdAt) || 0; if (t >= F && t <= T) { reqN++; if (r.status === 'done') reqDone++; } }
-  // AGV 周期完成 / 失败
-  let agvOk = 0, agvFail = 0; for (const q of db.agvQueue || []) { const t = n(q.updAt || q.sentAt || q.at); if (t < F || t > T) continue; if (q.state === '完成') agvOk++; else if (q.state === '失败') agvFail++; }
+  // AGV 周期完成 / 失败（㉚v320 修少算：旧口径只数活队列，而完成项 2h、失败项 30min 即被踢出队列——按天/月导出时只剩最近残留，曾出现全天 9/0 假象。改为 agvArch 出队归档（留存30天，超窗仍少算）为主源，活队列未出队终态项补计，按 wmsTask|code 键去重防归档与队列双计）
+  let agvOk = 0, agvFail = 0; const _agvK = new Set();
+  for (const a of db.agvArch || []) { if (a.state !== '完成' && a.state !== '失败') continue; const t = n(a.finAt || a.at); if (t < F || t > T) continue; const k = String(a.wmsTask || '') + '|' + String(a.code || ''); if (_agvK.has(k)) continue; _agvK.add(k); if (a.state === '完成') agvOk++; else agvFail++; }
+  for (const q of db.agvQueue || []) { if (q.state !== '完成' && q.state !== '失败') continue; const t = n(q.updAt || q.sentAt || q.at); if (t < F || t > T) continue; const k = String(q.wmsTask || '') + '|' + String(q.code || ''); if (_agvK.has(k)) continue; _agvK.add(k); if (q.state === '完成') agvOk++; else agvFail++; }
   const w = buildWork(F, T);
   // 周吞吐表
   const wk = 7 * 864e5, nb = Math.max(1, Math.min(13, Math.ceil((span + 1) / wk)));
