@@ -3335,6 +3335,24 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
     final mine = List<Map>.from(r["queue"] ?? [])
         .where((q) => q["reqId"] == _r["id"])
         .toList();
+    // ㉖v316 老化升急标记（与调度器 12679 组级口径一致：本单任一排队框超 agingMin 且无手标急框
+    // →整单按急调度，面板各行标⏳；手标急已有🔥表达，不重复标）。agingMin 由接口透传。
+    {
+      final agMs = ((r["agingMin"] as num?)?.toInt() ?? 10) * 60000;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      bool anyRush = false, anyAged = false;
+      for (final q in mine) {
+        if (q["state"] != "排队") continue;
+        if (q["rush"] == true) {
+          anyRush = true;
+        } else if (now - ((q["at"] as num?)?.toInt() ?? 0) >
+            agMs) anyAged = true;
+      }
+      final aged = anyAged && !anyRush;
+      for (final q in mine) {
+        q["_aged"] = aged && q["state"] == "排队" && q["rush"] != true;
+      }
+    }
     // 活跃队列项注入配送状态：chip key为"起点|站台"，未分配站台时登记在"起点|已叫"下
     // ㉖v209 rcsM=本轮RCS新鲜表（定时链传入，保持旧语义：以RCS表为底叠加队列注入）；直调=沿用上轮（同旧版）
     final m2 = Map<String, String>.from(rcsM ?? _agvStat);
@@ -3356,7 +3374,7 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
     final newLive = {..._liveStn, ...ls}; // 台号只进不出：出队后 chip 仍显示最后已知台号
     final qSig = mine
         .map((q) =>
-            "${q["id"] ?? ""}|${q["state"] ?? ""}|${q["stage"] ?? ""}|${q["station"] ?? ""}|${q["rush"] == true ? 1 : 0}")
+            "${q["id"] ?? ""}|${q["state"] ?? ""}|${q["stage"] ?? ""}|${q["station"] ?? ""}|${q["rush"] == true ? 1 : 0}|${q["_aged"] == true ? 1 : 0}") // ㉖v316 升急标记入摘要，翻转即重绘
         .join(";"); // ㉖v209 stage 必入摘要：agvCoarse 优先按 stage 归并，漏比会出现"变了但不重绘"
     final newMode = r["mode"]?.toString() ?? "dry";
     final changed = qSig != _queueSig ||
@@ -3512,7 +3530,7 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
                                   },
                                   style: const TextStyle(fontSize: 12))),
                           title: Text(
-                              "${(q["prio"] ?? 0) != 0 ? "📌 " : ""}${q["code"]}  ${q["fromLoc"]}${(q["station"] ?? "").toString().isNotEmpty ? " → ${q["station"]}" : ((q["plan"] ?? "").toString().isNotEmpty ? " → ${q["plan"]}（计划）" : "")}",
+                              "${(q["prio"] ?? 0) != 0 ? "📌 " : ""}${q["rush"] == true ? "🔥 " : ""}${q["_aged"] == true ? "⏳升急 " : ""}${q["code"]}  ${q["fromLoc"]}${(q["station"] ?? "").toString().isNotEmpty ? " → ${q["station"]}" : ((q["plan"] ?? "").toString().isNotEmpty ? " → ${q["plan"]}（计划）" : "")}",
                               style: const TextStyle(
                                   fontSize: 12, fontFamily: "monospace")),
                           subtitle: Text(
@@ -6986,6 +7004,13 @@ class _QueueBoardSheetState extends State<_QueueBoardSheet> {
                   child: Text("🔥急",
                       style:
                           TextStyle(fontSize: 12, color: Color(0xFFE65100)))),
+            // ㉖v316 排队老化已被调度器自动按急料处理（服务端组级口径判定）
+            if (x["aged"] == true)
+              const Padding(
+                  padding: EdgeInsets.only(left: 4),
+                  child: Text("⏳升急",
+                      style:
+                          TextStyle(fontSize: 12, color: Color(0xFF8E24AA)))),
             if (isNext)
               const Padding(
                   padding: EdgeInsets.only(left: 4),

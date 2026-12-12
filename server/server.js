@@ -4638,6 +4638,15 @@ function queueBoardOf(nowReq) {
     const _bm = _f ? min(Date.now() - _f) : 0;
     if (_bm > agvBlockedMaxMin) { agvBlockedMaxMin = _bm; agvWorstRsn = String(q.blockRsn); }
   }
+  // ㉖v316 老化升急可见性（用户 12-12 拍板）：调度器 12679 按组现算"排队超 agingMin 自动按急料调度"但
+  // 不落库、界面零感知。此处给取号板补单级 aged 标记：该单有排队框超时且无任一手标急框（手标急显🔥即可）。
+  // 口径与调度器一致：只算 state=排队 的活跃框，transfer 不参与双腿排序故排除。
+  const _agedRids = new Set(), _rushRids = new Set();
+  { const _agMs = (Number(P().agingMin) || 10) * 60000, _n = Date.now();
+    for (const q of db.agvQueue || []) {
+      const rid = String(q.reqId || ''); if (!rid || q.state !== '排队' || q.type === 'transfer') continue;
+      if (q.rush) _rushRids.add(rid); else if (_n - (Number(q.at) || 0) > _agMs) _agedRids.add(rid);
+    } }
   // 实测平均备料分钟：已备齐/签收且记了接单时刻的近期单（readyAt 数字毫秒、acceptedAt ISO 串，统一转 ms）
   const msOf = (v) => (typeof v === 'number' ? v : v ? Date.parse(v) : 0);
   const done = (db.requisitions || []).filter((x) => msOf(x.acceptedAt) && (msOf(x.readyAt) || msOf(x.doneAt)) && ['ready', 'done'].includes(x.status)).slice(-20);
@@ -4648,6 +4657,7 @@ function queueBoardOf(nowReq) {
     acceptedMin: x.acceptedAt ? min(Date.now() - Date.parse(x.acceptedAt)) : null,
     waitMin: min(Date.now() - Date.parse(x.createdAt)),
     rush: !!x.rush, mine: nowReq ? x.id === nowReq.id : false, pos: i + 1,
+    aged: !_rushRids.has(String(x.id)) && _agedRids.has(String(x.id)), // ㉖v316 排队老化已按急料调度（无手标急时才有意义）
     needDate: x.needDate || '',
     agvIssue: _agvIssue[x.id] || null, // ㉖v202 本单叫车卡点（被挡/失败+时长），仓管看板据此知"卡在哪不是没接"
   }));
@@ -4770,6 +4780,7 @@ function queueBoardOf(nowReq) {
     // 预计等待=前方单逐个消化：待接单的按均时全算，备料中的只算剩余（均时-已备分钟）
     etaMin: (prepMins && myIdx > 0) ? ahead.reduce((s, x) => s + (x.status === 'accepted' ? Math.max(2, prepMins - (x.acceptedMin || 0)) : prepMins), 0) : null,
     prepAvgMin: prepMins || null,
+    agingMin: Number(P().agingMin) || 10, // ㉖v316 老化阈值透传（网页⏳升急提示文案用）
   };
 }
 function issuedOf(i) { return (i.issued || []).map(x => typeof x === 'string' ? { c: x, q: 0, l: '' } : { c: String(x.c || ''), q: Number(x.q) || 0, l: String(x.l || '') }); }
