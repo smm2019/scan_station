@@ -10729,7 +10729,7 @@ return send(res, 200, {
             r.lastAct = { by: u.id, name: u.name || u.id, at: new Date().toISOString(), act };
           }
           save();
-          return send(res, 200, { ok: true, req: reqView(r), ...(actWarn ? { warn: actWarn } : {}) });
+          return send(res, 200, { ok: true, req: reqView(r), autoDispatch: db.autoDispatch !== false, ...(actWarn ? { warn: actWarn } : {}) }); // ㉖v318 回带接单即派开关态：前端按真实开关措辞，关着不再谎称已自动派车
         }
         return send(res, 404, { ok: false, msg: '接口不存在' });
       }
