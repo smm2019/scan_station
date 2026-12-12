@@ -140,7 +140,8 @@ const ctLedger = () => JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'u
     const q4 = (await req('GET', '/api/count/list?all=1', wh2)).json.list.find((x) => x.id === 'cnt_4');
     chkT('C8 取消排队腿 → 工单回退 pending 可重叫', cx.ok === true && q4.state === 'pending' && !q4.taskNo);
     chk('D1 状态机全程账本一字不动', ctLedger(), snap2);
-    chkT('D2 盘点核对/归位未产生 CTB 出库单', Object.keys(JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8')).outbound || {}).filter((k) => JSON.stringify((JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8')).outbound || {})[k]).includes('CTB')).length === 0);
+    const _ob2 = JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8')).outbound || {}; // 修:整本只解析一次——原写法在每个出库键的过滤回调里重复读+解析整本账本,账本长到 24MB 后 3500+ 键即 O(n×size) 致 180s 门禁超时(断言语义不变)
+    chkT('D2 盘点核对/归位未产生 CTB 出库单', Object.keys(_ob2).filter((k) => JSON.stringify(_ob2[k]).includes('CTB')).length === 0);
 
     // ========== 阶段3：源码锚点 + 日志 ==========
     const srcTxt = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
