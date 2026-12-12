@@ -6959,6 +6959,20 @@ return send(res, 200, {
         console.log(`[agv-q] ${u.name} 置顶排队框 ${code}`);
         return send(res, 200, { ok: true, msg: '已置顶，下一轮调度优先下发' });
       }
+      if (req.method === 'POST' && p === '/api/agv/queue/retry') { // ㉖v319 失败项重试：转回排队态立即重新下发（旧版"置顶"被误当重发，改语义专键）
+        if (!canFeature(u, 'agv_control')) return send(res, 403, { ok: false, msg: '当前角色未开通「AGV车辆控制」权限' });
+        const b = await readBody(req);
+        const code = String(b.code || '').trim().toUpperCase();
+        const q = (db.agvQueue || []).find((x) => String(x.code).toUpperCase() === code && x.state === '失败');
+        if (!q) return send(res, 400, { ok: false, msg: '该框不在失败队列中（仅失败项可重试；已下发/完成/取消不可）' });
+        delete q.prio; q.err = ''; if (q.blockSince) schedBlockClose(q, Date.now());
+        q.state = '排队'; q.station = ''; q.at = Date.now(); q.updAt = Date.now();
+        (q.trace = q.trace || []).push('手动重试：已转回排队，调度器将重新下发');
+        if (q.trace.length > 8) q.trace = q.trace.slice(-8);
+        pushOps(u, '队列重试', code, '框 ' + code); save(); rcsPoll();
+        console.log(`[agv-q] ${u.name} 重试失败项 ${code}`); // 叫车标记不清：框回"排队"后在途闸自然挡住重复入队，天然防重复叫车
+        return send(res, 200, { ok: true, msg: '已转回排队，下一轮调度重新下发' });
+      }
       // ---- ㉖B6 零件档案：搜索 / 全景画像（在库框+出入库史+预约人+待处理需求）/ 管理员代取消预约 ----
       if (req.method === 'GET' && p === '/api/parts') {
         const q = String(url.searchParams.get('q') || '').trim().toUpperCase();
@@ -12076,7 +12090,7 @@ function tfMoveUrge(nowMs) {
   if (_urg) save();
 }
 async function wmasHttp(method, path, token, body) {
-  const r = await new Promise((resolve) => {
+  const one = () => new Promise((resolve) => {
     try {
       const cfg = db.wmasConfig || {};
       const [host, port] = String(cfg.host || '').split(':');
@@ -12089,6 +12103,17 @@ async function wmasHttp(method, path, token, body) {
       if (data) r.write(data); r.end();
     } catch (_) { resolve(null); }
   });
+  // ㉖v319 GET 只读请求瞬时补试：WMAS 恢复期常有 3~8 秒抖动，一次连接被断/超时/非JSON 即整趟叫车报
+  // "查容器主档失败：null"（12-11 16:11 实锤），现场只能干等或重叫。只读查询幂等，失败补试一次安全。
+  // ★ POST（建任务/撤单）绝不在此补试——请求可能已到达服务端建了任务，重发=重复叫车；
+  //   写操作失败的重试由上层 wmasDispatchOne（凭证类）与队列「重试」按钮（人工确认）负责。
+  let r = await one();
+  if (r === null && String(method).toUpperCase() === 'GET') {
+    await new Promise((res) => setTimeout(res, 400)); // 短暂退避，躲过亚秒级抖动
+    const r2 = await one();
+    if (r2 !== null) console.log('[wmas-retry] GET ' + String(path).slice(0, 60) + ' 补试成功（瞬时抖动自愈）');
+    r = r2;
+  }
   // ㉖v160 凭证失效识别（11-12 11:14 现场：账号被他在处登录挤下线，返 {"code":401,"msg":"有其他用户登录该账号，请及时修改密码","errCode":"B-00004"}）：
   // 旧版对此【零动作】——token 缓存满 10 小时不清不重登，一直拿废凭证反复 401（实测 17 分钟零自愈），且只写日志不告警。
   // 本层只【标记+告警】、不改写响应（各调用方自带 r.msg 透传，改写会污染现场文案）；清缓存重登由调用方经 wmasTokenFresh 完成。
