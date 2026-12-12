@@ -2186,12 +2186,16 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
       if (_order.contains(pn)) continue;
       // ㉖v300 模板载入改"按需填框"（用户拍板）：旧版载入即整单自动入选（无qty还静默补1框），
       // 物料员顺子一点提交=模板全量下单。现输入框留空、模板量只做灰字提示，填了框数的行才进单。
+      // ㉖v315 修"载入没反应"（用户实锤）：v300 行不进已选清单、库存列表又不自动滚动，
+      // 载入后界面毫无变化只剩缺料面板=看着像没载入。现行直接挂进已选清单（框数留空，
+      // _chosenItems/预览均按 qty>0 过滤，不填绝不会被提交，防误下单语义不变）。
       _qtyCtrl[pn] = TextEditingController();
+      _order.add(pn);
       final qb = (it["qty"] as num?)?.toInt() ?? 0;
       if (qb > 0) _tplQty[pn] = qb;
     }
     setState(() {});
-    _toast("已载入「${t["name"]}」——要哪个就在框数里填数量，没填的不会下单", err: false);
+    _toast("已载入「${t["name"]}」——要哪个就在下方已选清单填框数，没填的不会下单", err: false);
     if (miss.isNotEmpty || recv.isNotEmpty)
       _showShortShareSheet(t["name"].toString(), miss, recv);
   }
@@ -2278,11 +2282,13 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                         recv.add({"pn": pn, "nm": (it["itemName"]?.toString().isNotEmpty ?? false) ? it["itemName"].toString() : pr.itemName, "rb": pr.recvBoxes});
                       if (_order.contains(pn)) continue;
                       // ㉖v300 同 _forkTpl：载入只给清单，框数留空由物料员按需填（填了才入选）
+                      // ㉖v315 同 _forkTpl：行挂进已选清单立即可见，不填不会下单
                       _qtyCtrl[pn] = TextEditingController();
+                      _order.add(pn);
                       final qb = (it["qty"] as num?)?.toInt() ?? 0;
                       if (qb > 0) _tplQty[pn] = qb;
                     }
-                    setState(() {}); // 缺料行照旧不进单，其余载入后按需填框
+                    setState(() {}); // 缺料行照旧不进单，其余载入后在已选清单按需填框
                     AuthApi.tplUse(t["id"].toString());
                     final tn = t["name"].toString();
                     if (miss.isEmpty && recv.isEmpty) {
@@ -2445,7 +2451,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                         color: Color(0xFFC62828)))),
                         ]),
                         const SizedBox(height: 4),
-                        const Text("勾选要分享的缺料行（默认全选）：复制发微信群催货，或提交缺料反馈（到料自动核销）。来料区有料的行不算缺料，单独列示催转入。",
+                        const Text("勾选要分享的缺料行（默认全选）：复制或直接分享到微信催货。来料区有料的行不算缺料，单独列示催转入。",
                             style: TextStyle(
                                 fontSize: 11.5, color: Color(0xFF6B7A8D))),
                         if (miss.isNotEmpty)
@@ -2563,10 +2569,13 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                               FilledButton.icon(
                                   style: FilledButton.styleFrom(
                                       backgroundColor:
-                                          const Color(0xFF2E7D32)),
+                                          const Color(0xFF07C160)),
                                   onPressed: submitting
                                       ? null
                                       : () async {
+                                          // ㉖v315 「提交缺料反馈」改「分享到微信」（用户拍板）：
+                                          // 复用 v74 原生系统分享通道（缺料报表页同款用法，面板微信排首位），
+                                          // 文案=buildFeed 标准缺料反馈现生成；不再调 /api/shortages 提单
                                           if (sel.isEmpty) {
                                             rootToast("请先勾选要分享的缺料行",
                                                 const Color(0xFFE65100));
@@ -2574,34 +2583,18 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                           }
                                           submitting = true;
                                           setS(() {});
-                                          var ok = 0, blocked = 0;
-                                          for (final i in sel) {
-                                            final m = miss[i];
-                                            try {
-                                              final r =
-                                                  await AuthApi.shortSubmit(
-                                                      m["pn"].toString(),
-                                                      m["nm"].toString(),
-                                                      '所需物料（产线模板「$tn」）全厂无在架，请安排到货',
-                                                      'tpl',
-                                                      forceStock: true);
-                                              if (r["ok"] == true)
-                                                ok++;
-                                              else
-                                                blocked++;
-                                            } catch (_) {
-                                              blocked++;
-                                            }
+                                          try {
+                                            final t = await buildFeed(
+                                                sel.toList()..sort());
+                                            await _shortShareCh.invokeMethod(
+                                                "share",
+                                                {"text": t, "paths": <String>[]});
+                                          } catch (_) {
+                                            rootToast("拉起分享失败，请确认本机已安装微信",
+                                                const Color(0xFFC62828));
                                           }
                                           submitting = false;
-                                          if (c2.mounted) Navigator.pop(c2);
-                                          rootToast(
-                                              ok > 0
-                                                  ? "✅ 已提交 $ok 项缺料反馈${blocked > 0 ? "（$blocked 项被服务端有货闸拦截=实际有货，催发料即可）" : ""}"
-                                                  : "❌ 提交失败，请稍后重试或改用复制",
-                                              ok > 0
-                                                  ? const Color(0xFF2E7D32)
-                                                  : const Color(0xFFC62828));
+                                          setS(() {});
                                         },
                                   icon: submitting
                                       ? const SizedBox(
@@ -2610,10 +2603,9 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                           child: CircularProgressIndicator(
                                               strokeWidth: 2,
                                               color: Colors.white))
-                                      : const Icon(Icons.send_outlined,
-                                          size: 17),
+                                      : const Icon(Icons.wechat, size: 18),
                                   label: Text(
-                                      submitting ? "提交中…" : "提交缺料反馈",
+                                      submitting ? "分享中…" : "分享到微信",
                                       style:
                                           const TextStyle(fontSize: 13.5))),
                             ]),
