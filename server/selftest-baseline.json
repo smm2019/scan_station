@@ -320,6 +320,21 @@
       "s": "FAIL",
       "why": "既有失败非v321回归:12-14对照树1825e97同形态(通知文本空,asyncSave落盘600ms硬等待时序);第二次全量负载抖动PASS;应改waitDb轮询后移出豁免",
       "recordedAt": "2026-12-14"
+    },
+    "test_proj_edit_v133.js": {
+      "s": "FAIL",
+      "why": "负载抖动:12-14终跑全量FAIL1处(U5b留痕落盘时序),单跑复跑均全绿;前两次全量PASS;非v321回归",
+      "recordedAt": "2026-12-14"
+    },
+    "test_wmaspar_v305.js": {
+      "s": "FAIL",
+      "why": "既有失败非v321回归:12-14对照树1825e97(v321前)+同账本夹具复跑P1/P3b同形态(生产账本N9P0000001在途任务残留致叫车夹具污染);应清夹具在途态后移出豁免",
+      "recordedAt": "2026-12-14"
+    },
+    "test_inv_labels_v123b.js": {
+      "s": "CRASH",
+      "why": "负载抖动:12-14终跑全量CRASH(code=1),单跑EXIT=0全绿;前两次全量PASS;非v321回归",
+      "recordedAt": "2026-12-14"
     }
   }
 }
