@@ -1926,6 +1926,11 @@ class _InvScanPageState extends State<_InvScanPage> {
               final autoTag = _curLoc.isEmpty && _curZone.isNotEmpty ? "（自动归位）" : "";
               judge = InvJudge(0, "green", "正常：${rec.partNo} ${_fmtInvNum(rec.qty)} 件 @ $effLoc$autoTag");
             }
+          } else {
+            /* ㉖v321b 兜底判定：bookHit 非空但本货位与零件台账皆无登记（allRows 空等路径）时 judge 原先漏赋值，
+               致下方震动/音效读未赋值变量（CI 静态闸 7 处 not_assigned 错误）；语义同未绑基准分支：已记录不判盈亏 */
+            rec.flag = 0;
+            judge = InvJudge(0, "green", "已记录：${rec.partNo} ${_fmtInvNum(rec.qty)} 件 @ $effLoc（货位台账无登记，不判账外/超量）");
           }
         }
       }
