@@ -3,8 +3,8 @@ part of 'main.dart';
 // ===================== ⑬ APK 自动更新：版本检查 + 下载进度 + 调起系统安装 =====================
 class AppUpdater {
   static const localVersion = "1.0.0"; // 与 pubspec version 一致，发版同步改
-  static const localBuild = 235; // 与 pubspec +N 一致，发版同步改（12-05 补齐：仓库值自 v292 起漏同步停 228，
-  // 现场 APK 实报 232→235 为打包树已同步未回提交所致；本处对齐 pubspec 235，防"从此仓库出包自报旧号"）
+  static const localBuild = 240; // 与 pubspec +N 一致，发版同步改（12-14 v240：对齐 pubspec 240，
+  // 修复此前常量停 235 与配置 239 的漏同步；CI 出包时还会按 pubspec 自动校准本常量）
   static const _ch = MethodChannel("app.installer");
   static bool _asked = false;
   static void _m(String m, {bool err = true}) {
