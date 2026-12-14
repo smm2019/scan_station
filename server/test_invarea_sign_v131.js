@@ -89,9 +89,16 @@ const api = (p, opt, tk) => { const o = Object.assign({}, opt || {}); if (o.body
   chkT('B4 状态机前置有效（ready 单不可再接单，证明态校验在位）', bad1.ok === false, JSON.stringify(bad1).slice(0, 120));
   const okc = await api('/api/requisitions/rq_v131/confirm', { method: 'POST', body: {} }, TK_MAT);
   chkT('B5 material 签收成功（与 PDA 同接口同权限判定）', okc.ok === true, JSON.stringify(okc).slice(0, 140));
-  await sleep(700); // save() 120ms 防抖 + 异步落盘
-  const dbEnd = JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8'));
-  const rr = (dbEnd.requisitions || []).find((x) => x.id === 'rq_v131');
+  // ㉖v321 落盘等待改轮询（原 sleep(700) 硬等待）：asyncSave=1 时 save() 120ms 防抖后走异步双写
+  // （主文件 fsync+rename + 安全副本，生产夹具各 ~24MB），启动补键同步写/备份 I/O 叠加可把落盘推出
+  // 700ms 窗口——属测试时序缺陷非服务回归（B5 内存态成功/B8 重复拒均过）。改最长 10s 轮询，断言语义不变。
+  let dbEnd = null, rr = null;
+  for (let _i = 0; _i < 50; _i++) {
+    await sleep(200);
+    try { dbEnd = JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8')); } catch (_) { continue; } // Windows rename 瞬间读可能 EBUSY
+    rr = (dbEnd.requisitions || []).find((x) => x.id === 'rq_v131');
+    if (rr && rr.status === 'done') break;
+  }
   chk('B6 签收后 status=done 且 confirmedBy/confirmedAt 落库', rr && rr.status === 'done' && !!rr.confirmedBy && !!rr.confirmedAt, true);
   chk('B7 签收留痕进工单历史（hpush）', !!(rr.history || []).find((h) => /签收确认/.test(h.text || '')), true);
   const twice = await api('/api/requisitions/rq_v131/confirm', { method: 'POST', body: {} }, TK_MAT);

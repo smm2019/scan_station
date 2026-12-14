@@ -53,16 +53,32 @@ const LOGIN_FAIL_WINDOW_MS = 60 * 1000;
 const ROLES = ['material', 'warehouse', 'inspector', 'admin']; // 物料员 / 仓管员 / 检验员 / 管理员
 const ROLE_NAMES = { material: '物料员', warehouse: '仓管员', inspector: '检验员', admin: '管理员' };
 // 按角色功能开关（管理员可在线改；App 登录与心跳时拉取）
+// ㉛v321 两级权限键：page.*=页面可见（网页页签级），无前缀=具体操作。旧14键名与值原样保留（线上已改值靠启动补键循环存续）。
+//   新增操作键默认值=旧版角色硬编码的实际效果（仓管/管理员放行→true），保证升级当天无人突然多权或少权；
+//   例外：admin 新操作键一律 true——旧版 admin 靠硬编码全通，若默认 false 会砍掉管理员现有能力。
+const _PAGE_KEYS = ['dash', 'reqs', 'short', 'queue', 'ledger', 'ctn', 'parts', 'proj', 'flow', 'fix', 'insp', 'agv', 'ana', 'exp', 'dict', 'trace', 'fool', 'inv', 'admin'];
+const _PAGE_CN = { dash: '概览', reqs: '领料单', short: '缺料反馈', queue: '备料看板', ledger: '货位账本', ctn: '容器管理', parts: '零件档案', proj: '项目', flow: '流水在线', fix: '修正与返架', insp: '检验工单', agv: '指挥舱', ana: '分析报告', exp: '导出中心', dict: '字典', trace: '追溯', fool: '防呆', inv: '盘点', admin: '控制后台' };
+const _OP_NEW = { scanlog_del: '流水删除', scanlog_cancel: '流水撤销', ledger_sync: '账本同步', scanlog_sync: '流水同步', out_sync: '出库同步', count_run: '盘点执行', req_manage: '备料接单管理', dict_edit: '字典维护', proj_edit: '项目维护', label_force: '标签强制放行', label_unsee: '撤销扫码防重', agv_release: '释放叫车占位', alarm_ack: '告警认领', tf_cancel: '移库取消收口', tpl_use: '模板领料', short_submit: '缺料提交' };
+// 页面默认：复刻旧版仅有的三条可见性规则（admin页仅admin、盘点页藏物料员、分析页仅仓管/admin），其余页全角色可见=保效
+const _pageDefaults = (role) => { const o = {}; for (const k of _PAGE_KEYS) o['page.' + k] = k === 'admin' ? role === 'admin' : k === 'inv' ? role !== 'material' : k === 'ana' ? (role === 'warehouse' || role === 'admin') : true; return o; };
+// 新操作键默认：仓管/admin 放行（复刻旧 role 硬编码）；tpl_use 跟随 requisition、short_submit 全员（物料员自助提缺料是现有能力）
+const _opDefaults = (role) => { const o = {}; const wa = role === 'warehouse' || role === 'admin'; for (const k of Object.keys(_OP_NEW)) o[k] = k === 'short_submit' ? true : k === 'tpl_use' ? (role === 'material' || role === 'admin') : wa; return o; };
 const DEFAULT_FEATURES = {
   material: { collect: false, inventory: false, export: true, mes_query: true, direct_transfer: false, requisition: true, receive_confirm: true, location_reg: false, agv_monitor: false, agv_control: false, admin_panel: false, inspect_mode: false, receiving_reg: false },
   inspector: { collect: false, inventory: false, export: true, mes_query: true, direct_transfer: false, requisition: false, receive_confirm: false, location_reg: false, agv_monitor: false, agv_control: false, admin_panel: false, inspect_mode: true, receiving_reg: false },
-  warehouse: { collect: true, inventory: true, export: true, mes_query: true, direct_transfer: true, requisition: false, receive_confirm: false, location_reg: true, agv_monitor: true, agv_control: true, admin_panel: false, inspect_mode: true, receiving_reg: true },
   admin: { collect: true, inventory: true, export: true, mes_query: true, direct_transfer: true, requisition: true, receive_confirm: true, location_reg: true, agv_monitor: true, agv_control: true, admin_panel: true, inspect_mode: true, insp_assist: true, receiving_reg: true },
   warehouse: { collect: true, inventory: true, export: true, mes_query: true, direct_transfer: true, requisition: false, receive_confirm: false, location_reg: true, agv_monitor: true, agv_control: true, admin_panel: false, inspect_mode: true, insp_assist: true, receiving_reg: true },
 };
+// ㉛v321 旧版此处 warehouse 重复定义两次（后行覆盖前行），已去重保留含 insp_assist 版；新键按角色并入
+for (const _r of ROLES) { Object.assign(DEFAULT_FEATURES[_r], _pageDefaults(_r), _opDefaults(_r)); if (_r === 'admin') for (const k of Object.keys(_OP_NEW)) DEFAULT_FEATURES[_r][k] = true; }
 // 功能开关判定：管理员在线关掉某角色开关后，服务器端同步拒绝（全局生效，不只UI隐藏）
-function canFeature(u, key) { return !!(db.features && db.features[u.role] && db.features[u.role][key] === true); }
-const FEATURE_NAMES = { collect: '采集录入', inventory: '盘点模式', export: '导出下载', mes_query: 'MES查询', direct_transfer: '直调转单', requisition: '领料下单', receive_confirm: '签收确认', location_reg: '位置登记', agv_monitor: 'AGV监控', agv_control: 'AGV车辆控制', admin_panel: '管理后台', inspect_mode: '检验模式', insp_assist: '检验协助控制', receiving_reg: '来料区登记' };
+// ㉛v321 三段式：用户级 deny（额外关）＞ 用户级 allow（额外开）＞ 角色矩阵。签名不变，全部既有调用点自动获得覆盖能力。
+function canFeature(u, key) { if (u && u.deny && u.deny[key] === true) return false; if (u && u.allow && u.allow[key] === true) return true; return !!(db.features && db.features[u.role] && db.features[u.role][key] === true); }
+// 合并后的有效权限（登录/心跳下发用；PDA/网页拿到的就是覆盖后的最终结果，无需自行叠加）
+function effFeatures(u) { const o = Object.assign({}, (db.features && db.features[u.role]) || {}); if (u && u.allow) for (const k of Object.keys(u.allow)) if (u.allow[k] === true) o[k] = true; if (u && u.deny) for (const k of Object.keys(u.deny)) if (u.deny[k] === true) o[k] = false; return o; }
+const FEATURE_NAMES = Object.assign({ collect: '采集录入', inventory: '盘点模式', export: '导出下载', mes_query: 'MES查询', direct_transfer: '直调转单', requisition: '领料下单', receive_confirm: '签收确认', location_reg: '位置登记', agv_monitor: 'AGV监控', agv_control: 'AGV车辆控制', admin_panel: '管理后台', inspect_mode: '检验模式', insp_assist: '检验协助控制', receiving_reg: '来料区登记' }, _OP_NEW, _PAGE_KEYS.reduce((m, k) => { m['page.' + k] = '页面·' + _PAGE_CN[k]; return m; }, {}));
+// 合法权限键全集（config 写入与用户覆盖共用校验；杜绝旧版无校验写脏键）
+const FEAT_KEYS = Object.keys(FEATURE_NAMES);
 
 // ---------------- 存储 ----------------
 function defaultDb() {
@@ -3337,7 +3353,7 @@ function buildInvBaseline() {
 function hashPw(pw, salt) { return crypto.scryptSync(String(pw), salt, 32).toString('hex'); }
 function newId(p) { return p + '_' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'); }
 function newToken() { return crypto.randomBytes(24).toString('hex'); }
-function safeUser(u) { return { id: u.id, username: u.username, name: u.name, role: u.role, enabled: u.enabled, mustChangePw: !!u.mustChangePw }; }
+function safeUser(u) { const o = { id: u.id, username: u.username, name: u.name, role: u.role, enabled: u.enabled, mustChangePw: !!u.mustChangePw }; if (u.allow && Object.keys(u.allow).length) o.allow = u.allow; if (u.deny && Object.keys(u.deny).length) o.deny = u.deny; return o; } // ㉛v321 透出用户级权限例外（仅有覆盖时带字段，旧结构不变）
 
 // ---------------- 领料单辅助 ----------------
 // ㉖v296 ready 对外叫法改回「待签收」（v129 曾统一为"已备齐"）：领料员视角行动指令优先；PDA徽章/网页/推送同源于此
@@ -5691,7 +5707,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
       save();
       console.log(`[login] ${u.username}(${ROLE_NAMES[u.role]}) 登录成功`);
       pushOps(u,'登录','',u.username);
-      return send(res, 200, { ok: true, token, expiresAt: Date.now() + SESSION_TTL_MS, user: safeUser(u), features: db.features[u.role] || {}, prefs: prefsFor(u.id), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf() }, { 'Set-Cookie': `hst_tok=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}` }); // ㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送配置随登录下发（网页登录后即可连 SSE）
+      return send(res, 200, { ok: true, token, expiresAt: Date.now() + SESSION_TTL_MS, user: safeUser(u), features: effFeatures(u), prefs: prefsFor(u.id), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf() }, { 'Set-Cookie': `hst_tok=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}` }); // ㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送配置随登录下发（网页登录后即可连 SSE）；㉛v321 features=角色矩阵+用户例外的合并结果
     }
 
     // ---- G1 健康端点：无鉴权，供PDA失联检测/运维探测/网页健康分 ----
@@ -5750,7 +5766,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
 
       // 心跳/取当前身份+功能开关（App 前台恢复与定时轮询调用；停用即时生效靠它）
       if (req.method === 'GET' && p === '/api/me') {
-        return send(res, 200, { ok: true, user: safeUser(u), features: db.features[u.role] || {}, prefs: prefsFor(u.id), uiRefreshSec: P().uiRefreshSec, outWhKeys: String(P().outWhKeys || '线边仓'), pdaAgvRefSec: P().pdaAgvRefSec, serverTime: new Date().toISOString(), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf() }); // ㉖v100 出库去向关键词下发：PDA 直调提交后按去向提示"出库单/移仓单"；㉖v209 PDA领料AGV刷新秒数下发；㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送中心配置下发（on/url/key，仅登录态接口给，供两端连 SSE）
+        return send(res, 200, { ok: true, user: safeUser(u), features: effFeatures(u), prefs: prefsFor(u.id), uiRefreshSec: P().uiRefreshSec, outWhKeys: String(P().outWhKeys || '线边仓'), pdaAgvRefSec: P().pdaAgvRefSec, serverTime: new Date().toISOString(), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf() }); // ㉖v100 出库去向关键词下发：PDA 直调提交后按去向提示"出库单/移仓单"；㉖v209 PDA领料AGV刷新秒数下发；㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送中心配置下发（on/url/key，仅登录态接口给，供两端连 SSE）；㉛v321 features=合并用户例外
       }
 
       // ㉖v59 个人中心：我的登录设备/会话（本人可见可踢，不含 admin 拉黑等管理动作）
@@ -10861,11 +10877,21 @@ return send(res, 200, {
         }
         if (b.role && ROLES.includes(b.role)) t.role = b.role;
         if (b.name) t.name = String(b.name);
+        // ㉛v321 用户级权限例外：allow=额外开、deny=额外关（deny>allow>角色矩阵）。整包替换语义：传 {} 即清空该类覆盖。
+        if (b.allow !== undefined || b.deny !== undefined) {
+          const _na = {}, _nd = {}, _bad = [];
+          for (const [fld, dst] of [['allow', _na], ['deny', _nd]]) { const src = b[fld]; if (src === undefined) continue; if (!src || typeof src !== 'object' || Array.isArray(src)) { _bad.push(fld + ' 须为对象'); continue; } for (const [k, v] of Object.entries(src)) { if (!FEAT_KEYS.includes(k)) _bad.push('未知键 ' + k); else if (v === true) dst[k] = true; else if (v !== false) _bad.push(k + ' 值须为布尔'); } }
+          const _conf = Object.keys(_na).filter((k) => _nd[k] === true);
+          if (_conf.length) _bad.push('同键不得同时额外开/关：' + _conf.slice(0, 5).join('、'));
+          if (_bad.length) return send(res, 400, { ok: false, msg: '权限例外非法：' + _bad.slice(0, 8).join('；') });
+          if (b.allow !== undefined) { if (Object.keys(_na).length) t.allow = _na; else delete t.allow; }
+          if (b.deny !== undefined) { if (Object.keys(_nd).length) t.deny = _nd; else delete t.deny; }
+        }
         if (b.password) {
           if (String(b.password).length < 6) return send(res, 400, { ok: false, msg: '密码至少6位' });
           t.salt = crypto.randomBytes(16).toString('hex'); t.passHash = hashPw(b.password, t.salt); t.mustChangePw = true;
         }
-        const _ch = []; if (typeof b.enabled === 'boolean') _ch.push(b.enabled ? '启用' : '停用并吊销会话'); if (b.role) _ch.push('改角色→' + ROLE_NAMES[b.role]); if (b.name) _ch.push('改名→' + b.name); if (b.password) _ch.push('重置密码(首登需改)');
+        const _ch = []; if (typeof b.enabled === 'boolean') _ch.push(b.enabled ? '启用' : '停用并吊销会话'); if (b.role) _ch.push('改角色→' + ROLE_NAMES[b.role]); if (b.name) _ch.push('改名→' + b.name); if (b.password) _ch.push('重置密码(首登需改)'); if (b.allow !== undefined || b.deny !== undefined) _ch.push('权限例外→开[' + Object.keys(t.allow || {}).join(',') + ']关[' + Object.keys(t.deny || {}).join(',') + ']');
         pushOps(u, '改账号', t.username, _ch.join('、'));
         save(); return send(res, 200, { ok: true, user: safeUser(t) });
       }
@@ -10886,6 +10912,9 @@ return send(res, 200, {
       if (req.method === 'PATCH' && p === '/api/config') {
         const b = await readBody(req);
         if (b.features && typeof b.features === 'object') {
+          // ㉛v321 键名白名单+布尔校验：旧版浅合并无校验可写脏键（线上 material/inspector 的 insp_assist 脏值即此来源）
+          const _bad = []; for (const role of ROLES) { const fr = b.features[role]; if (!fr || typeof fr !== 'object') continue; for (const [k, v] of Object.entries(fr)) { if (!FEAT_KEYS.includes(k) || typeof v !== 'boolean') _bad.push(role + '.' + k); } }
+          if (_bad.length) return send(res, 400, { ok: false, msg: '权限键非法（须为已登记键且值为布尔）：' + _bad.slice(0, 8).join('、') });
           for (const role of ROLES) if (b.features[role]) db.features[role] = { ...db.features[role], ...b.features[role] };
           save(); console.log('[config] 功能开关已更新');
           pushOps(u,'改权限开关', '', '角色功能矩阵已更新');
