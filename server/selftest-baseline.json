@@ -335,6 +335,11 @@
       "s": "CRASH",
       "why": "负载抖动:12-14终跑全量CRASH(code=1),单跑EXIT=0全绿;前两次全量PASS;非v321回归",
       "recordedAt": "2026-12-14"
+    },
+    "test_rack_gate_v157.js": {
+      "s": "FAIL",
+      "why": "负载抖动+夹具设计债非v322回归:12-14 v322首轮全量FAIL1处/单跑FAIL8处,用b6eb50a(v322前基线)git archive对照树+同生产账本复跑失败形态逐项一致(W1b/W2/W3a/W4/W5a-d共8处);第二次全量同代码PASS;该套件直读生产db.json当夹具,失败随负载/账本态漂移;应改冻结夹具后移出豁免",
+      "recordedAt": "2026-12-14"
     }
   }
 }
