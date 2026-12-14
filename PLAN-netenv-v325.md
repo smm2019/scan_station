@@ -1,5 +1,17 @@
 # PLAN 网络环境页签 v325（控制台新页签，用户已拍板）
 
+## ★ 追加任务：台账实测更新（2026-12-14 深夜，用户已确认执行）
+用户原话确认：「把 NVR 实际地址 10.96.9.10 和未登记设备 10.96.0.240 更新进网络环境台账（netenv_profile.json），页签里就能显示正确信息并纳入实时探测。」
+**已完成 5 处 Edit（netenv_profile.json）**：
+1. NVR 条目：ip 10.96.0.3→10.96.9.10，spec=海康(ISAPI实锤)/80/554/8000/旧地址失效/密码未登记，加 probe{ip:10.96.9.10,ports:[80,554,8000]}；
+2. 新增设备条目「未登记设备(.240)」ip 10.96.0.240，probe ports[22,23,80,443]；
+3. VLAN10 note 改为 NVR 旧登记失效+实际在 10.96.9.10+发现 .240；
+4. P1 风险「NVR 混挂」改为「NVR 混挂管理网段+台账地址失效」含实测证据与索取密码建议；
+5. docdiff 追加 2 条（NVR 地址失效、.240 漏登）；meta.sources 补「全网段端口扫描与 NVR 协议识别」。
+**剩余步骤**：①node -e JSON.parse 校验+敏感词扫描（禁 Qwer/password/pwd/passHash/secret.key 出现在 json）；②门禁 --only=test_netenv_v325.js（C1 敏感扫描/C2 devices≥10 现16台/docdiff≥3 现9条/D1 白名单自动含新 probe，应全绿）；③独立 commit 单文件 netenv_profile.json（中文信息，**不推送**）；④汇报。
+**背景事实**：HEAD=3dba3a5（v325 七文件已提交未推送）；NVR 登录两组凭据均 401（统一弱口令+123Hst 版），设备未锁剩余重试 5 次，**不再盲试**；扫描发现 10.96.2.200=理光打印机、10.96.23.1=AGV网未知网页设备（未入台账，仅 NVR/.240 获用户确认）；生产 PID21308:8099 勿动；版本 240 不动。
+门禁命令：cwd=D:/work_app/scan_station/server，export PATH="$PATH:/c/Users/周小亚/AppData/Local/Qianwen/User Data/qwen-agent/resources/runtimes/python/3.14.6" && node selftest_ci_runner.js --only=test_netenv_v325.js
+
 ## ★ 实施进度快照（2026-12-14，压缩前固化）
 **代码改动已全部完成**：
 1. server/netenv_profile.json 已建（15设备/12VLAN/4服务/10风险/7差异/13词条；敏感扫描无 Qwer/password/pwd）。
