@@ -14,6 +14,7 @@ db0.users = db0.users || [];
 db0.users.push({ id: 'u_v267w', username: 'v267_w', name: 'V267仓管', role: 'warehouse', enabled: true, salt, passHash: hp('E2e#E7!w', salt) });
 db0.users.push({ id: 'u_v267m', username: 'v267_m', name: 'V267物料', role: 'material', enabled: true, salt, passHash: hp('E2e#E7!m', salt) });
 delete db0.mesCred; // 无凭证态：验证降级
+delete db0.mesAccConfig; // ㉖v321修CI：v278 后生产库带 MES 专用账号，会自动登录取真库存致 D11 非空；双清才真离线
 fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let fail = 0, total = 0;

@@ -15,6 +15,7 @@ db0.users.push({ id: 'u_v266w', username: 'v266_w', name: 'V266仓管', role: 'w
 db0.users.push({ id: 'u_v266a', username: 'v266_a', name: 'V266管理', role: 'admin', enabled: true, salt, passHash: hp('E2e#S3!a', salt) });
 db0.users.push({ id: 'u_v266m', username: 'v266_m', name: 'V266物料', role: 'material', enabled: true, salt, passHash: hp('E2e#S3!m', salt) });
 delete db0.mesCred;
+delete db0.mesAccConfig; // ㉖v321修CI：v278 后生产库有 MES 专用账号配置，只清 mesCred 仍走自动登录查到真库存，无凭证/不可达断言双双失真；测试必须双清才真离线
 fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let fail = 0, total = 0;

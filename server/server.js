@@ -61,8 +61,8 @@ const _PAGE_CN = { dash: '概览', reqs: '领料单', short: '缺料反馈', que
 const _OP_NEW = { scanlog_del: '流水删除', scanlog_cancel: '流水撤销', ledger_sync: '账本同步', scanlog_sync: '流水同步', out_sync: '出库同步', count_run: '盘点执行', req_manage: '备料接单管理', dict_edit: '字典维护', proj_edit: '项目维护', label_force: '标签强制放行', label_unsee: '撤销扫码防重', agv_release: '释放叫车占位', alarm_ack: '告警认领', tf_cancel: '移库取消收口', tpl_use: '模板领料', short_submit: '缺料提交' };
 // 页面默认：复刻旧版仅有的三条可见性规则（admin页仅admin、盘点页藏物料员、分析页仅仓管/admin），其余页全角色可见=保效
 const _pageDefaults = (role) => { const o = {}; for (const k of _PAGE_KEYS) o['page.' + k] = k === 'admin' ? role === 'admin' : k === 'inv' ? role !== 'material' : k === 'ana' ? (role === 'warehouse' || role === 'admin') : true; return o; };
-// 新操作键默认：仓管/admin 放行（复刻旧 role 硬编码）；tpl_use 跟随 requisition、short_submit 全员（物料员自助提缺料是现有能力）
-const _opDefaults = (role) => { const o = {}; const wa = role === 'warehouse' || role === 'admin'; for (const k of Object.keys(_OP_NEW)) o[k] = k === 'short_submit' ? true : k === 'tpl_use' ? (role === 'material' || role === 'admin') : wa; return o; };
+// 新操作键默认：仓管/admin 放行（复刻旧 role 硬编码）；tpl_use 除检验员外全员（use 仅计数、任意登录角色原本可调，v145/v175 仓管载入实锤）、short_submit 全员（物料员自助提缺料是现有能力）
+const _opDefaults = (role) => { const o = {}; const wa = role === 'warehouse' || role === 'admin'; for (const k of Object.keys(_OP_NEW)) o[k] = k === 'short_submit' ? true : k === 'tpl_use' ? role !== 'inspector' : wa; return o; };
 const DEFAULT_FEATURES = {
   material: { collect: false, inventory: false, export: true, mes_query: true, direct_transfer: false, requisition: true, receive_confirm: true, location_reg: false, agv_monitor: false, agv_control: false, admin_panel: false, inspect_mode: false, receiving_reg: false },
   inspector: { collect: false, inventory: false, export: true, mes_query: true, direct_transfer: false, requisition: false, receive_confirm: false, location_reg: false, agv_monitor: false, agv_control: false, admin_panel: false, inspect_mode: true, receiving_reg: false },
@@ -5392,7 +5392,7 @@ function palletTypeOf(code) {
   return (mt && ctSrcVal(mt.ct)) || '';
 }
 // ---- ㉕A1 导出角色门禁（方案6.6）：D9活动流=仅管理员；D8领料台账/D10盘点=仓管+管理员；其余登录即可 ----
-function expRoleOk(u, label) { label = String(label || ''); if (label === '活动流审计') return u.role === 'admin'; if (label === '领料台账' || label.indexOf('盘点结果') === 0 || label === '三方库存对账') return u.role === 'warehouse' || u.role === 'admin'; return true; } // ㉖v267 三方对账含MES/SAP库存，限仓管/管理员（与前端 dsVisible 同口径）
+function expRoleOk(u, label) { if (!canFeature(u, 'export')) return false; label = String(label || ''); if (label === '活动流审计') return u.role === 'admin'; if (label === '领料台账' || label.indexOf('盘点结果') === 0 || label === '三方库存对账') return u.role === 'warehouse' || u.role === 'admin'; return true; } // ㉖v267 三方对账含MES/SAP库存，限仓管/管理员（与前端 dsVisible 同口径）；㉖v321 P3 export 总闸前置（默认四角色全true=现效果，矩阵可关/例外可封）
 // ---- ㉕B1 ops活动流：关键操作全景留痕（谁/何时/动作/对象/详情），滚动5000条，供控制后台与D9审计导出 ----
 function pushOps(u, act, obj, det) { try { db.ops = db.ops || []; const _cx = opsCtx.getStore() || {}; const o = { t: Date.now(), by: u ? String(u.name || '-') : '-', role: u ? (u.role || '') : '', act, obj: String(obj || '').slice(0, 80), det: String(det || '').slice(0, 600), dev: String(_cx.dev || '').slice(0, 60), ip: String(_cx.ip || '').slice(0, 45) }; db.ops.push(o); if (db.ops.length > 5000) db.ops = db.ops.slice(-5000); opsAppendFile(o); } catch (_) {} } // ㉖v97d +dev/ip：谁在哪台设备干的（登录会话绑定，定时任务/系统留痕无上下文则为空）
 // ---- ㉖活动流按天 JSONL（data/ops/ops-YYYY-MM-DD.jsonl，权威持久层；db.ops 仅内存滚窗加速）+ 每日摘要哈希断链防篡改 ----
@@ -6585,6 +6585,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
         return send(res, 200, { ok: true });
       }
       if (req.method === 'POST' && p === '/api/agv/release') {
+        if (!canFeature(u, 'agv_release')) return send(res, 403, { ok: false, msg: '当前角色未开通「释放叫车占位」权限' }); // ㉖v321 P3 堵漏：释放占位可解他人叫车锁，收归仓管职权
         const b = await readBody(req);
         const cn = String(b.container || '').trim().toUpperCase();
         const stn = String(b.station || '').trim().toUpperCase();
@@ -7457,7 +7458,7 @@ return send(res, 200, {
         return send(res, 200, { ok: true, list });
       }
       if (req.method === 'POST' && p === '/api/agv/alarm/ack') { // G2 告警认领：body={id} 处理人落库+广播，停止升级
-        if (!canFeature(u, 'agv_control')) return send(res, 403, { ok: false, msg: '无AGV操作权限' });
+        if (!canFeature(u, 'alarm_ack')) return send(res, 403, { ok: false, msg: '无AGV操作权限' }); // ㉖v321 P3 独立键（默认复刻 agv_control 角色面），文案保留
         const b = await readBody(req);
         const aid = b && b.id !== undefined && b.id !== null ? String(b.id) : '';
         if (!aid) return send(res, 400, { ok: false, msg: '缺少 id' });
@@ -7595,6 +7596,7 @@ return send(res, 200, {
       }
       // ===== ㉓导出中心：GET /api/export?ds=..&fmt=..&from=&to=[&preview=1] ㉔快照落盘可重下 =====
       if (req.method === 'GET' && p === '/api/export') {
+        if (!canFeature(u, 'export')) return send(res, 403, { ok: false, msg: '当前角色未开通「导出下载」权限' }); // ㉖v321 P3 export 键服务端强制（默认全true=现效果）
         const ds = String(url.searchParams.get('ds') || '').toUpperCase();
         if (ds === 'D9' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '活动流审计仅管理员可导出' }); // ㉕A1 角色门禁（方案6.6）
         if ((ds === 'D8' || ds === 'D10' || ds === 'D11') && u.role === 'material') return send(res, 403, { ok: false, msg: '该数据集需仓管员/管理员权限' }); // ㉖v267 D11三方对账含MES/SAP库存
@@ -8061,6 +8063,7 @@ return send(res, 200, {
       // 全库 1974 行 2 页<1秒+5分钟缓存，本地筛毫秒级，比让 MES 筛更快且口径统一。
       // 关键字=物料编码/零件号/物料名 三列包含匹配（旧版是 MES 精确匹配物料号，现口径更宽松）。
       if (req.method === 'GET' && p === '/api/stock3') {
+        if (!canFeature(u, 'mes_query')) return send(res, 403, { ok: false, msg: '当前角色未开通「MES查询」权限' }); // ㉖v321 P3 mes_query 键服务端强制（默认全true=现效果）
         const start = Math.max(0, Number(url.searchParams.get('start')) || 0), length = Math.min(5000, Math.max(1, Number(url.searchParams.get('length')) || 50)); // ㉖v279c 上限200→5000：分页条对齐通用组件"全部"档（数据源封顶=mesRows 的 5000 行）
         const k = String(url.searchParams.get('mitemCode') || '').trim().toUpperCase();
         const whSel = String(url.searchParams.get('wareHouse') || ''), prSel = String(url.searchParams.get('proj') || '');
@@ -8496,7 +8499,7 @@ return send(res, 200, {
         }
       }
       if (req.method === 'POST' && p === '/api/agv/transfer/cancel') {
-        if (!canFeature(u, 'agv_control')) return send(res, 403, { ok: false, msg: '当前角色未开通「AGV车辆控制」权限' });
+        if (!canFeature(u, 'tf_cancel')) return send(res, 403, { ok: false, msg: '当前角色未开通「AGV车辆控制」权限' }); // ㉖v321 P3 独立键（默认复刻 agv_control 角色面），文案保留
         const b = await readBody(req);
         const oid = String(b.id || '');
         const item = (db.agvQueue || []).find(function (x) { return x.type === 'transfer' && String(x.at) === oid; });
@@ -9036,6 +9039,7 @@ return send(res, 200, {
       //   快照里的旧流水自动作废（新记录登记时还不存在、天然不在快照内，故无需按设备时钟比先后）。
       // 现场语义由此变成"重扫即纠正"：录错位置重扫一次就完事，不必再去网页手工作废旧流水（过去漏作废→同框两条有效流水、件数翻倍）。
       if (req.method === "POST" && p === "/api/label/force") {
+        if (!canFeature(u, 'label_force')) return send(res, 403, { ok: false, msg: '当前角色未开通「标签强制放行」权限' }); // ㉖v321 P3 堵漏：原仅验登录，任何角色可绕过防重强过
         const b = await readBody(req);
         const fc = String(b.code || "").trim().toUpperCase(); if (!fc) return send(res, 400, { ok: false, msg: "缺少 code" });
         const _why = String(b.why || "").trim().slice(0, 120);
@@ -9055,6 +9059,7 @@ return send(res, 200, {
       }
       // ---- ㉖⑭ 采集作废释放防重：该标签业务失效且未真实入库，撤回 seenIn 允许重扫（作废联动调用）----
       if (req.method === "POST" && p === "/api/label/unsee") {
+        if (!canFeature(u, 'label_unsee')) return send(res, 403, { ok: false, msg: '当前角色未开通「撤销扫码防重」权限' }); // ㉖v321 P3 堵漏：撤防重属仓管职权
         const b = await readBody(req);
         const uc = String(b.code || "").trim().toUpperCase(); if (!uc) return send(res, 400, { ok: false, msg: "缺少 code" });
         const had = !!(db.seenIn || {})[uc];
@@ -9828,6 +9833,7 @@ return send(res, 200, {
           }
         }
         if (req.method === 'POST' && /^\/api\/req-templates\/[\w-]+\/use$/.test(p)) {
+          if (!canFeature(u, 'tpl_use')) return send(res, 403, { ok: false, msg: '当前角色未开通「模板领料」权限' }); // ㉖v321 P3 堵漏：原仅验登录（默认除检验员外全员=true，保 v145/v175 仓管载入计数现效果）
           db.reqTemplates = db.reqTemplates || [];
           const t = db.reqTemplates.find(x => x.id === p.split('/')[3]);
           if (t) { t.use = (t.use || 0) + 1; save(); }
@@ -9878,6 +9884,7 @@ return send(res, 200, {
           return send(res, 200, { ok: true, list, mine, openN: (db.shortages || []).filter((s) => s.status !== 'resolved').length });
         }
         if (p === '/api/shortages' && req.method === 'POST') {
+          if (!canFeature(u, 'short_submit')) return send(res, 403, { ok: false, msg: '当前角色未开通「缺料提交」权限' }); // ㉖v321 P3 落地（默认全员放行=现效果，矩阵可关）
           const bd = await readBody(req);
           const pn = String(bd.partNo || '').trim().toUpperCase().slice(0, 40);
           if (!pn) return send(res, 400, { ok: false, msg: '缺少零件号' });
