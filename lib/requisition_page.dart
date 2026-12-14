@@ -521,8 +521,7 @@ class _RequisitionPageState extends State<RequisitionPage>
         res["items"] as List<Map>, res["remark"]?.toString() ?? "",
         assigneeId: res["assigneeId"]?.toString() ?? "",
         rush: res["rush"] == true,
-        needDate: res["needDate"]?.toString() ?? "",
-        cat: res["cat"]?.toString() ?? "prod");
+        needDate: res["needDate"]?.toString() ?? "");
     if (!mounted) return;
     // ㉖v264 逾期签收冻结：硬拦无直通（到期自动解除），提示引导先签收在手的单
     if (r["_status"] == 409 && r["code"] == "freeze") {
@@ -554,7 +553,6 @@ class _RequisitionPageState extends State<RequisitionPage>
           assigneeId: res["assigneeId"]?.toString() ?? "",
           rush: res["rush"] == true,
           needDate: res["needDate"]?.toString() ?? "",
-          cat: res["cat"]?.toString() ?? "prod",
           confirmThrottle: true);
       if (!mounted) return;
     }
@@ -585,7 +583,6 @@ class _RequisitionPageState extends State<RequisitionPage>
           assigneeId: res["assigneeId"]?.toString() ?? "",
           rush: res["rush"] == true,
           needDate: res["needDate"]?.toString() ?? "",
-          cat: res["cat"]?.toString() ?? "prod",
           confirmDupPart: true);
       if (!mounted) return;
     }
@@ -619,7 +616,6 @@ class _RequisitionPageState extends State<RequisitionPage>
           assigneeId: res["assigneeId"]?.toString() ?? "",
           rush: res["rush"] == true,
           needDate: res["needDate"]?.toString() ?? "",
-          cat: res["cat"]?.toString() ?? "prod",
           confirmDup: true);
       if (!mounted) return;
     }
@@ -1197,7 +1193,6 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
   bool _defAssignee = true; // 第3档 是否默认沿用上次指定
   String _needDate = ""; // 第3档 期望到货日期 yyyy-MM-dd
   bool _rush = false; // 急料：AGV优先排队+到站5分钟催扫广播
-  String _cat = "prod"; // ㉜v324 领料类别：prod=生产(线边仓) fin=成品，决定自动转入货位
   final List<String> _order = []; // v55 已选物料行序（靠前=加急，入队按此序）
   final Map<String, int> _tplQty = {}; // ㉖v300 模板载入的建议框数（零件号→框）：输入框灰字提示用，不再自动入选
   final Set<String> _rushLines = {}; // v55 行级急料开关
@@ -2799,27 +2794,12 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
               ),
             ],
             const SizedBox(height: 6),
-            // ㉜v324 领料类别：生产→线边仓 / 成品→成品仓，服务端据此自动分配转入货位（免仓管扫码）
-            Row(children: [
-              const Text("领料类别：", style: TextStyle(fontSize: 13)),
-              ChoiceChip(
-                  label: const Text("生产领料", style: TextStyle(fontSize: 12)),
-                  selected: _cat == "prod",
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) => setState(() => _cat = "prod")),
-              const SizedBox(width: 6),
-              ChoiceChip(
-                  label: const Text("成品领料", style: TextStyle(fontSize: 12)),
-                  selected: _cat == "fin",
-                  visualDensity: VisualDensity.compact,
-                  onSelected: (_) => setState(() => _cat = "fin")),
-            ]),
-            if (kReqToLocOn &&
-                (_cat == "fin" ? kReqToLocFin : kReqToLocProd).isNotEmpty)
+            // ㉜v324b 转入货位按领料人自动解析（服务器人员映射>默认货位），建单即分配免仓管扫码
+            if (kReqToLocOn && kReqToLoc.isNotEmpty)
               Padding(
                   padding: const EdgeInsets.only(top: 2, left: 2),
                   child: Text(
-                      "📍 转入位自动：${_cat == "fin" ? kReqToLocFin : kReqToLocProd}（建单即分配，无需扫码）",
+                      "📍 你的转入货位：$kReqToLoc（建单自动分配，无需扫码）",
                       style: const TextStyle(
                           fontSize: 11.5, color: Color(0xFF2E7D32)))),
             if (_warehouses.isNotEmpty) ...[
@@ -3284,7 +3264,6 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                               "items": items,
                               "remark": "", // ㉖v68 建单不再收集备注
                               "rush": _rush,
-                              "cat": _cat,
                               "needDate": _needDate,
                               "assigneeId": _assigneeId,
                               "assigneeName": _assigneeId.isEmpty

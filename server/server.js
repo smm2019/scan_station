@@ -3491,11 +3491,12 @@ const PARAMS = {
   stnClearSec:    { grp: '调度策略', name: '站台清台兜底', unit: '秒', min: 10, max: 900, d: 120, tip: '㉜v322c 站台清台兜底时长（原硬编码120秒）：该站无历史占台统计时按此秒数×占台系数折算等待；有统计时用实测均值，不受本值影响' },
   mesTimeoutSec:  { grp: '调度节奏', name: 'MES接口超时', unit: '秒', min: 3, max: 120, d: 15, tip: '㉜v322c MES接口超时（原硬编码15秒）：专用账号登录与查询的单请求超时。网络慢可调大；超时即判失败走既有重试/降级，不影响本地业务' },
   outWhKeys:      { grp: '统计口径', str: 1, name: '出库去向关键词', unit: '文本', min: 0, max: 0, d: '线边仓,成品仓', tip: '㉖v100 判定"真出库"的 MES 仓名关键词（多个用逗号分隔）。直调单去向含任一关键词=出库；全不含=移仓（如冷冲件仓/热压单件仓/代发仓）——移仓单照常可查可审计，但不计今日出库/工作量出库/周转分/呆滞判定、不盖标签"已出库"防复用戳，报表标注"移仓"。㉖v108 默认补入成品仓（用户口径：线边仓与成品仓均为真实出库）。留空=全部按出库算（回退旧口径）' },
-  // ㉜v324 领料转入货位自动分配（用户定案：生产→线边仓A109-1、成品→A101-1，按人可覆盖，建单即分配免扫码）
-  reqToLocOn:     { grp: '领料转入货位', name: '转入货位自动分配', unit: '开关', min: 0, max: 1, d: 1, tip: '㉜v324 1=建单时服务器按「个人映射>类别默认」自动解析转入货位并写入单据（仓管接单后无需再扫货位）；MES 查不到该码时不拦单，只在单据上留建议码供仓管一键确认。0=关闭（回退人工扫码设定位）' },
-  reqToLocProd:   { grp: '领料转入货位', str: 1, name: '生产领料默认货位', unit: '文本', min: 0, max: 0, d: 'A109-1', tip: '㉜v324 生产类领料单默认转入货位码（线边仓接驳位）。留空=该类不自动；个人映射优先于本值' },
-  reqToLocFin:    { grp: '领料转入货位', str: 1, name: '成品领料默认货位', unit: '文本', min: 0, max: 0, d: 'A101-1', tip: '㉜v324 成品类领料单默认转入货位码。留空=该类不自动；个人映射优先于本值' },
-  reqToLocByUser: { grp: '领料转入货位', str: 1, name: '按人指定货位', unit: '文本', min: 0, max: 0, d: '', tip: '㉜v324 格式 账号=货位码;账号=货位码（分号/逗号分隔，账号须已存在）。命中的账号无论生产/成品都转到指定货位，优先于类别默认；留空=全员走类别默认' },
+  // ㉜v324b 领料转入货位自动分配（用户定案：按领料人解析——谁领料就按人员映射定货位；
+  //   未配置的人走默认货位A109-1；映射值可写组别名 prod/fin 引用两个类别默认位，按组批量配人）
+  reqToLocOn:     { grp: '领料转入货位', name: '转入货位自动分配', unit: '开关', min: 0, max: 1, d: 1, tip: '㉜v324 1=建单时服务器按「领料人映射>默认货位」自动解析转入货位并写入单据（谁领料转谁的位，仓管接单后无需再扫货位）；MES 查不到该码时不拦单，只在单据上留建议码供仓管一键确认。0=关闭（回退人工扫码设定位）' },
+  reqToLocProd:   { grp: '领料转入货位', str: 1, name: '默认转入货位（生产）', unit: '文本', min: 0, max: 0, d: 'A109-1', tip: '㉜v324b 未在人员映射中配置的领料人，建单默认转到此货位（生产线边仓接驳位）。映射值写 prod 也引用本值。留空=未配置的人不自动' },
+  reqToLocFin:    { grp: '领料转入货位', str: 1, name: '成品组货位', unit: '文本', min: 0, max: 0, d: 'A101-1', tip: '㉜v324b 成品组转入货位（成品仓接驳位）。人员映射值写 fin 的领料人转到此位。留空=fin 别名解析为空不自动' },
+  reqToLocByUser: { grp: '领料转入货位', str: 1, name: '按领料人指定货位', unit: '文本', min: 0, max: 0, d: '', tip: '㉜v324b 格式 账号=货位;账号=货位（分号/逗号分隔，账号须已存在）。货位可写具体码（如 A105-1），也可写组别名 prod=默认生产位 / fin=成品组位，方便按组批量配人。命中的领料人建单即转指定货位；未命中走默认货位' },
 };
 function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { const v = (db.params || {})[k]; if (d.str) { o[k] = (typeof v === 'string') ? v : d.d; } else { o[k] = (typeof v === 'number' && Number.isFinite(v)) ? v : d.d; } } return o; }
 // ㉜v322b 参数风险分级（服务端单一来源，前端只消费不自行判定）：
@@ -3509,9 +3510,10 @@ const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转
 // 转冷冲件仓等其他仓是仓间移仓（实物离开本库但非生产领用）。按去向名含关键词判定（关键词=参数 outWhKeys，逗号分隔）。
 // 去向为空的旧单保守按出库（不改 LL 转单既有口径）；判据只用于【统计与展示】，消账/防重/链路等物理动作不受影响。
 function isMoveOrder(o) { const keys = String(P().outWhKeys || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean); if (!keys.length) return false; const to = String((o && o.toLoc) || '').trim(); if (!to) return false; return !keys.some((k) => to.includes(k)); }
-// ㉜v324 个人货位映射解析（建单与 login/me 下发共用单源，防两处口径漂移）：账号=货位码，分号/逗号分隔
-function reqLocMapOf() { const m = {}; String(P().reqToLocByUser || '').split(/[;；,，]/).forEach((seg) => { const ix = seg.indexOf('='); if (ix > 0) { const un = seg.slice(0, ix).trim(), lc = seg.slice(ix + 1).trim().toUpperCase(); if (un && lc) m[un] = lc; } }); return m; }
-function reqToLocCfgOf(u) { const p = P(), mine = reqLocMapOf()[String((u && u.username) || '')] || ''; return { on: p.reqToLocOn ? 1 : 0, prod: mine || String(p.reqToLocProd || '').trim().toUpperCase(), fin: mine || String(p.reqToLocFin || '').trim().toUpperCase() }; }
+// ㉜v324b 领料人货位映射解析（建单与 login/me 下发共用单源，防两处口径漂移）：账号=货位，分号/逗号分隔；
+//   值支持组别名 prod/fin（引用两个类别默认位，按组批量配人），其余按具体货位码；未命中=默认货位（prod）
+function reqLocMapOf() { const m = {}; String(P().reqToLocByUser || '').split(/[;；,，]/).forEach((seg) => { const ix = seg.indexOf('='); if (ix > 0) { const un = seg.slice(0, ix).trim(), lc = seg.slice(ix + 1).trim(); if (un && lc) m[un] = lc; } }); return m; }
+function reqToLocCfgOf(u) { const p = P(), raw = reqLocMapOf()[String((u && u.username) || '')] || '', v = raw.toLowerCase(); const loc = v === 'fin' ? String(p.reqToLocFin || '').trim().toUpperCase() : (v === 'prod' || !raw) ? String(p.reqToLocProd || '').trim().toUpperCase() : raw.toUpperCase(); return { on: p.reqToLocOn ? 1 : 0, loc }; }
 // ㉖v109 物料号形态闸（11/5 现场 DT20261105162049 实锤：直调查不到 PartCode 时 PDA 按物料编码记账，
 // 出库明细 code=162010000787 物料号冒充零件号）。真实零件号=10位66/88开头，物料号=12位16开头——形态可分。
 const _mitemShape = (s) => /^16\d{10}$/.test(String(s || '').trim());
@@ -10144,13 +10146,13 @@ return send(res, 200, {
             assignOpenAt: assignee ? new Date(now.getTime() + P().assignMin * 60000).toISOString() : '',
             rush: b.rush === true || clean.some((i) => i.rush), // 急料：调度优先插队+催扫5分钟广播（v55 任一行急=整单急）
             rushBy: (b.rush === true || clean.some((i) => i.rush)) ? u.name : '', // ㉖v61 标急人（入队与队列控制台展示"插队·谁"）
-            needDate: /^\d{4}-\d{2}-\d{2}$/.test(String(b.needDate || '')) ? String(b.needDate) : '', // 第3档 期望到货日期（PDA默认值可预填）
-            cat: b.cat === 'fin' ? 'fin' : 'prod', // ㉜v324 领料类别（生产/成品），决定自动转入货位；旧端不传默认生产
+            needDate: /^\d{4}-\d{2}-\d{2}$/.test(String(b.needDate || '')) ? String(b.needDate) : '' // 第3档 期望到货日期（PDA默认值可预填）
           };
-          /* ㉜v324 转入货位自动分配：个人映射>类别默认；MES 解析成功直接写 toLoc（仓管免扫码），
-             查不到/不可达不拦单——留 autoLoc 建议码，仓管详情预填一键确认（仍走人工扫码同校验通道） */
+          /* ㉜v324b 转入货位自动分配：纯按领料人解析（人员映射>默认货位，映射值可写 prod/fin 组别名）；
+             MES 解析成功直接写 toLoc（仓管免扫码），查不到/不可达不拦单——留 autoLoc 建议码，
+             仓管详情预填一键确认（仍走人工扫码同校验通道）。旧端多传的 cat 字段忽略（兼容不报错） */
           if (P().reqToLocOn) {
-            const _lc = reqLocMapOf()[String(u.username || '')] || String((r.cat === 'fin' ? P().reqToLocFin : P().reqToLocProd) || '').trim().toUpperCase();
+            const _lc = reqToLocCfgOf(u).loc;
             if (_lc) {
               let _d = null;
               try {

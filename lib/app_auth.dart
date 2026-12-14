@@ -14,16 +14,14 @@ String kOutWhKeys = "线边仓";
 /// 旧版固定 20 秒太慢（车到站屏幕还写"在途"）。服务器参数校验 3~300，此处再夹一次防脏值/离线旧值。
 int kPdaAgvRefSec = 8;
 
-/// ㉜v324 领料转入货位自动分配（服务器参数 reqToLoc* 经 login/me 下发；个人覆盖已在服务端算好）：
+/// ㉜v324b 领料转入货位自动分配（服务器按领料人解析后经 login/me 下发 loc=本人的转入位）：
 /// 旧服务器无字段=保持关，建单弹层不误显"自动分配"。仅用于提示文案，分配权威在服务器。
 bool kReqToLocOn = false;
-String kReqToLocProd = "";
-String kReqToLocFin = "";
+String kReqToLoc = "";
 void applyReqToLocCfg(dynamic v) {
   if (v is Map) {
     kReqToLocOn = v["on"] == 1 || v["on"] == true;
-    kReqToLocProd = v["prod"]?.toString().trim() ?? "";
-    kReqToLocFin = v["fin"]?.toString().trim() ?? "";
+    kReqToLoc = v["loc"]?.toString().trim() ?? "";
   }
 }
 
@@ -257,7 +255,6 @@ class AuthApi {
           {String assigneeId = "",
           bool rush = false,
           String needDate = "",
-          String cat = "prod", // ㉜v324 领料类别（prod=生产 fin=成品），服务端据此自动分配转入货位
           bool confirmDup = false,
           bool confirmThrottle = false,
           bool confirmDupPart = false}) async =>
@@ -267,7 +264,6 @@ class AuthApi {
             "remark": remark,
             "assigneeId": assigneeId,
             "rush": rush,
-            "cat": cat,
             if (needDate.isNotEmpty) "needDate": needDate,
             if (confirmDup) "confirmDup": 1,
             if (confirmThrottle) "confirmThrottle": 1, // ㉖v264 连开限流确认直通
