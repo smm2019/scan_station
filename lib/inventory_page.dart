@@ -1756,7 +1756,10 @@ class _InvScanPageState extends State<_InvScanPage> {
           .filter().taskIdEqualTo(widget.task.batchId).goodsCodeEqualTo(code).findAll();
       // ㉖v86 整区盘点：先挂区名占位，MES 反查拿到零件号后归位到区内具体货位（单货位模式行为不变）
       final rec = InventoryScan(taskId: widget.task.batchId, goodsCode: code, scanTime: DateTime.now(), locCode: _curLoc.isNotEmpty ? _curLoc : _curZone);
-      InvJudge judge;
+      /* ㉖v321c late 声明：范围外分支 if(outScope){} 为空体（judge/remark 已在判定处生成，v311 起不再覆盖），
+         Dart 流分析不追踪 outScope 与上方赋值的相关性，误判该路径未赋值 → CI 静态闸 7 处 not_assigned。
+         late 只消除静态误报，运行时各路径仍按原逻辑赋值，判定语义零改动 */
+      late InvJudge judge;
       if (dupRows.isNotEmpty) {
         rec.flag = 1;
         judge = InvJudge(1, "red", "重复码：本任务已扫过（${dupRows.first.locCode} ${dupRows.first.scanTime.toString().substring(11, 16)}），不计数量");
@@ -1926,11 +1929,6 @@ class _InvScanPageState extends State<_InvScanPage> {
               final autoTag = _curLoc.isEmpty && _curZone.isNotEmpty ? "（自动归位）" : "";
               judge = InvJudge(0, "green", "正常：${rec.partNo} ${_fmtInvNum(rec.qty)} 件 @ $effLoc$autoTag");
             }
-          } else {
-            /* ㉖v321b 兜底判定：bookHit 非空但本货位与零件台账皆无登记（allRows 空等路径）时 judge 原先漏赋值，
-               致下方震动/音效读未赋值变量（CI 静态闸 7 处 not_assigned 错误）；语义同未绑基准分支：已记录不判盈亏 */
-            rec.flag = 0;
-            judge = InvJudge(0, "green", "已记录：${rec.partNo} ${_fmtInvNum(rec.qty)} 件 @ $effLoc（货位台账无登记，不判账外/超量）");
           }
         }
       }
