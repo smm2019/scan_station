@@ -1203,17 +1203,34 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
   final Map<String, Map> _pv =
       {}; // partNo -> {mode,estQty,boxes:[{c,l,b,q,cs}],note,perBox,boxesReq,pickedN,shortN}
 
-  /// v55 数量变化同步已选区：填>0入选（追加到队尾），清空即除名；零件下架由提交时兜底过滤
+  /// v55 数量变化同步已选区：填>0入选（追加到队尾）；零件下架由提交时兜底过滤
+  /// ㉖v323 清空≠删除（用户实锤：模板载入后清掉框数想改数，整行连带消失）：
+  /// 空文本=待填态保留行（模板载入行本就是空框挂单，同一语义）；明确填 0 才视为除名；
+  /// 移除整行只走 ✕ 按钮。待填行 qty=0 被预览/提交/存模板按 >0 过滤，绝不误下单
   void _syncChosen(String partNo) {
-    final q = int.tryParse(_qtyCtrl[partNo]?.text.trim() ?? "") ?? 0;
+    final txt = _qtyCtrl[partNo]?.text.trim() ?? "";
+    final q = int.tryParse(txt) ?? 0;
     if (q > 0) {
       if (!_order.contains(partNo)) _order.add(partNo);
-    } else if (_order.contains(partNo)) {
+    } else if (txt.isNotEmpty && _order.contains(partNo)) {
       _order.remove(partNo);
       _rushLines.remove(partNo);
       _pv.remove(partNo.toUpperCase()); // 行清掉预览同步撤（key 大写对齐，防旧预览混进提交件数）
     }
+    if (q <= 0) _pv.remove(partNo.toUpperCase()); // ㉖v323 待填/清零行旧预览即撤，防恢复数字瞬间闪过期件数
     _reqPv(); // ㉖v175 数量任一变化即防抖重问预览
+  }
+
+  /// ㉖v323 −/＋步进调框数：下限1（要删行走 ✕，按 minus 不会把行按没）；
+  /// 待填行点＋从模板建议数起步（无建议从1），点−也落到建议数/1——改数不再靠全清重打
+  void _stepQty(String pn, int delta) {
+    final c = _qtyCtrl.putIfAbsent(pn, () => TextEditingController());
+    final cur = int.tryParse(c.text.trim()) ?? 0;
+    final base = cur > 0 ? cur : (_tplQty[pn] ?? 1);
+    final next = (base + delta).clamp(1, 999);
+    c.text = "$next";
+    c.selection = TextSelection.collapsed(offset: c.text.length);
+    setState(() => _syncChosen(pn));
   }
 
   /// ㉖v175 防抖 600ms 拉预览：一次请求带全部已选行；seq 只认最新响应（防乱序覆盖）；失败静默=回退均值模式
@@ -1316,12 +1333,39 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                   style: const TextStyle(
                       fontSize: 10, color: Color(0xFFEF6C00)))));
     }
+    if (q <= 0) {
+      // ㉖v323 待填行不再空白：有模板建议→点一下按建议数入单；无建议→灰字引导
+      final sug = _tplQty[pn];
+      if (sug != null && sug > 0)
+        return SizedBox(
+            width: 62,
+            child: InkWell(
+                onTap: () {
+                  final c =
+                      _qtyCtrl.putIfAbsent(pn, () => TextEditingController());
+                  c.text = "$sug";
+                  setState(() => _syncChosen(pn));
+                },
+                child: Text("按模板${sug}框",
+                    textAlign: TextAlign.right,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        fontSize: 9.5,
+                        color: Color(0xFF5C6BC0),
+                        fontWeight: FontWeight.w600))));
+      return const SizedBox(
+          width: 62,
+          child: Text("待填框数",
+              textAlign: TextAlign.right,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 9.5, color: Color(0xFFB0BEC5))));
+    }
     return SizedBox(
         width: 62,
         child: Text(
-            q > 0 && perBox > 0
-                ? "≈${_fmtInvNum(q * perBox)}件"
-                : (q > 0 ? "$q 框" : ""),
+            perBox > 0 ? "≈${_fmtInvNum(q * perBox)}件" : "$q 框",
             textAlign: TextAlign.right,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -2189,6 +2233,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
       // ㉖v315 修"载入没反应"（用户实锤）：v300 行不进已选清单、库存列表又不自动滚动，
       // 载入后界面毫无变化只剩缺料面板=看着像没载入。现行直接挂进已选清单（框数留空，
       // _chosenItems/预览均按 qty>0 过滤，不填绝不会被提交，防误下单语义不变）。
+      _qtyCtrl.remove(pn)?.dispose(); // ㉖v323 旧控制器先释放再换新，防泄漏
       _qtyCtrl[pn] = TextEditingController();
       _order.add(pn);
       final qb = (it["qty"] as num?)?.toInt() ?? 0;
@@ -2283,6 +2328,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                       if (_order.contains(pn)) continue;
                       // ㉖v300 同 _forkTpl：载入只给清单，框数留空由物料员按需填（填了才入选）
                       // ㉖v315 同 _forkTpl：行挂进已选清单立即可见，不填不会下单
+                      _qtyCtrl.remove(pn)?.dispose(); // ㉖v323 旧控制器先释放再换新，防泄漏
                       _qtyCtrl[pn] = TextEditingController();
                       _order.add(pn);
                       final qb = (it["qty"] as num?)?.toInt() ?? 0;
@@ -2888,18 +2934,44 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                                       fontSize: 13.5,
                                                       fontWeight:
                                                           FontWeight.w600)))),
+                                      // ㉖v323 −/＋步进调框数（用户实锤：清掉重打会把整行删没）：
+                                      // 点按±1、空框从模板建议数起步；输入框点一下全选直接打新数覆盖
+                                      InkWell(
+                                          onTap: () =>
+                                              setState(() => _stepQty(pn, -1)),
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                          child: const Padding(
+                                              padding: EdgeInsets.symmetric(
+                                                  horizontal: 2, vertical: 6),
+                                              child: Icon(Icons.remove,
+                                                  size: 14,
+                                                  color: Color(0xFF5C6BC0)))),
                                       SizedBox(
-                                          width: 52,
+                                          width: 44,
                                           child: TextField(
                                             controller: _qtyCtrl.putIfAbsent(pn,
                                                 () => TextEditingController()),
                                             keyboardType: TextInputType.number,
+                                            inputFormatters: [
+                                              FilteringTextInputFormatter
+                                                  .digitsOnly
+                                            ],
                                             textAlign: TextAlign.center,
                                             style: const TextStyle(
                                                 fontSize: 12.5,
                                                 fontWeight: FontWeight.w600),
                                             decoration: InputDecoration(
-                                                hintText: "框",
+                                                hintText: _tplQty[pn] != null
+                                                    ? "${_tplQty[pn]}"
+                                                    : "待填",
+                                                hintStyle: TextStyle(
+                                                    fontSize: 11,
+                                                    color: _tplQty[pn] != null
+                                                        ? const Color(
+                                                            0xFF7986CB)
+                                                        : const Color(
+                                                            0xFFB0BEC5)),
                                                 isDense: true,
                                                 contentPadding: const EdgeInsets
                                                     .symmetric(
@@ -2918,11 +2990,31 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                                             width: 1)),
                                                 border:
                                                     const OutlineInputBorder()),
+                                            onTap: () {
+                                              final c = _qtyCtrl[pn];
+                                              if (c != null &&
+                                                  c.text.isNotEmpty)
+                                                c.selection = TextSelection(
+                                                    baseOffset: 0,
+                                                    extentOffset:
+                                                        c.text.length);
+                                            },
                                             onChanged: (_) {
                                               setState(() =>
-                                                  _syncChosen(pn)); // 框数清零自动除名
+                                                  _syncChosen(pn)); // ㉖v323 清空=待填保留行，填0才除名
                                             },
                                           )),
+                                      InkWell(
+                                          onTap: () =>
+                                              setState(() => _stepQty(pn, 1)),
+                                          borderRadius:
+                                              BorderRadius.circular(4),
+                                          child: const Padding(
+                                              padding: EdgeInsets.symmetric(
+                                                  horizontal: 2, vertical: 6),
+                                              child: Icon(Icons.add,
+                                                  size: 14,
+                                                  color: Color(0xFF5C6BC0)))),
                                       _pvBoxText(
                                           pn,
                                           q,
@@ -3047,6 +3139,9 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                     controller: _qtyCtrl.putIfAbsent(p.partNo,
                                         () => TextEditingController()),
                                     keyboardType: TextInputType.number,
+                                    inputFormatters: [
+                                      FilteringTextInputFormatter.digitsOnly
+                                    ],
                                     textAlign: TextAlign.center,
                                     decoration: InputDecoration(
                                         // ㉖v300 模板载入行：灰字提示模板建议框数（一填就盖掉提示），
@@ -3060,7 +3155,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                         border: const OutlineInputBorder()),
                                     onChanged: (_) {
                                       setState(() => _syncChosen(
-                                          p.partNo)); // v55 填数即入选/清空即除名
+                                          p.partNo)); // ㉖v323 填数即入选；已入选行清空=待填保留，填0才除名
                                     },
                                   )),
                               const SizedBox(width: 2),
@@ -3166,8 +3261,13 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                       "")
                             });
                           },
-                    child: Text(
-                        chosen.isEmpty ? "请至少填一行数量" : "提交（${chosen.length} 行）"),
+                    // ㉖v323 待填行明示：清空/载入未填的行保留在清单但不进单，按钮点名提醒
+                    child: Text(chosen.isEmpty
+                        ? "请至少填一行数量"
+                        : "提交（${chosen.length} 行）" +
+                            (_order.length > chosen.length
+                                ? " · ${_order.length - chosen.length} 行待填不提交"
+                                : "")),
                   )),
             ]),
           ])),
