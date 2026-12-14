@@ -76,7 +76,11 @@ for (const _r of ROLES) { Object.assign(DEFAULT_FEATURES[_r], _pageDefaults(_r),
 function canFeature(u, key) { if (u && u.deny && u.deny[key] === true) return false; if (u && u.allow && u.allow[key] === true) return true; return !!(db.features && db.features[u.role] && db.features[u.role][key] === true); }
 // 合并后的有效权限（登录/心跳下发用；PDA/网页拿到的就是覆盖后的最终结果，无需自行叠加）
 function effFeatures(u) { const o = Object.assign({}, (db.features && db.features[u.role]) || {}); if (u && u.allow) for (const k of Object.keys(u.allow)) if (u.allow[k] === true) o[k] = true; if (u && u.deny) for (const k of Object.keys(u.deny)) if (u.deny[k] === true) o[k] = false; return o; }
-const FEATURE_NAMES = Object.assign({ collect: '采集录入', inventory: '盘点模式', export: '导出下载', mes_query: 'MES查询', direct_transfer: '直调转单', requisition: '领料下单', receive_confirm: '签收确认', location_reg: '位置登记', agv_monitor: 'AGV监控', agv_control: 'AGV车辆控制', admin_panel: '管理后台', inspect_mode: '检验模式', insp_assist: '检验协助控制', receiving_reg: '来料区登记' }, _OP_NEW, _PAGE_KEYS.reduce((m, k) => { m['page.' + k] = '页面·' + _PAGE_CN[k]; return m; }, {}));
+// ㉜v322b 参数配置分权两键：日常档（界面刷新/通知治理/数据保留/告警阈值）与核心档（调度/闸门/存储引擎等）。
+//   刻意不进 DEFAULT_FEATURES 矩阵与启动补键——canFeature 缺键=false，路由以「admin 或 已授权」判定，
+//   升级当天效果与旧版完全一致（参数页仍仅管理员）；管理员可在权限矩阵/用户例外里把日常档授给仓管等角色。
+const _PARAM_OPS = { params_edit_safe: '参数配置·日常', params_edit_core: '参数配置·核心' };
+const FEATURE_NAMES = Object.assign({ collect: '采集录入', inventory: '盘点模式', export: '导出下载', mes_query: 'MES查询', direct_transfer: '直调转单', requisition: '领料下单', receive_confirm: '签收确认', location_reg: '位置登记', agv_monitor: 'AGV监控', agv_control: 'AGV车辆控制', admin_panel: '管理后台', inspect_mode: '检验模式', insp_assist: '检验协助控制', receiving_reg: '来料区登记' }, _OP_NEW, _PARAM_OPS, _PAGE_KEYS.reduce((m, k) => { m['page.' + k] = '页面·' + _PAGE_CN[k]; return m; }, {}));
 // 合法权限键全集（config 写入与用户覆盖共用校验；杜绝旧版无校验写脏键）
 const FEAT_KEYS = Object.keys(FEATURE_NAMES);
 
@@ -3371,7 +3375,7 @@ function reqItemsSuggestText(r) {
 // ---- ㉖B8 运营参数：调度/通知/告警阈值集中可调，服务器端统一取值（改完即时生效）----
 const PARAMS = {
   pollSec:        { grp: '调度节奏', name: 'RCS轮询间隔', unit: '秒', min: 1, max: 300, d: 20, tip: '站台/车辆/任务刷新频率，越小越实时但越吃RCS负载（1秒=近实时，注意RCS侧压力）' },
-  carYawOfs:      { grp: '调度节奏', name: '地图车头偏移', unit: '度', min: 0, max: 270, d: 180, tip: '㉖v191 两端地图车头对齐RCS官方图：RCS图标=上报航向再转180°（现场11-15实锤两端与RCS反向；轨迹验证上报yaw=物理车头，AGV06直行15样本偏差仅1.1°）。默认180与RCS一致；若现场核对实车发现反了改0（画真实航向）；90/270=厂商图标横装时校正' },
+  carYawOfs:      { grp: '调度节奏', name: '地图车头偏移', unit: '度', min: 0, max: 270, d: 180, enum: [0, 90, 180, 270], enumLabels: { 0: '0°·画真实航向', 90: '90°·横装校正', 180: '180°·与RCS一致(默认)', 270: '270°·横装校正' }, tip: '㉖v191 两端地图车头对齐RCS官方图：RCS图标=上报航向再转180°（现场11-15实锤两端与RCS反向；轨迹验证上报yaw=物理车头，AGV06直行15样本偏差仅1.1°）。默认180与RCS一致；若现场核对实车发现反了改0（画真实航向）；90/270=厂商图标横装时校正' },
   uiRefreshSec:   { grp: '界面刷新', name: '指挥舱页面刷新', unit: '秒', min: 1, max: 600, d: 30, tip: '网页指挥舱各页(车辆/交管/队列/看板等)自动拉取间隔；数据新鲜度受RCS轮询节律限制，设小于轮询间隔时以轮询为准' },
   pdaAgvRefSec:   { grp: '界面刷新', name: 'PDA领料AGV刷新', unit: '秒', min: 3, max: 300, d: 8, tip: '㉖v209 PDA 领料单详情里【本单AGV任务】条与行内 🚗 状态芯片的自动拉取间隔。旧版固定 20 秒，现场反馈"车都到站了屏幕还写在途"→ 降到 8 秒。下限 3 秒防手滑把 RCS/服务器打出压力（每轮=2次RCS任务表+1次队列查询）；上限 300 秒用于现场网络差时降载。设备随登录/心跳（约5分钟内）同步本值，之后打开或重开领料单按其刷新；需新版 APK（旧版固定 20 秒，忽略本参数）' },
   assignMin:      { grp: '调度节奏', name: '指定单超时放开', unit: '分钟', min: 1, max: 240, d: 30, tip: '指定仓管员下单后，超时未接单自动放开给全员' },
@@ -3403,7 +3407,7 @@ const PARAMS = {
   dupFlowAlertOn: { grp: '告警阈值', name: '重复有效流水告警', unit: '开关', min: 0, max: 1, d: 1, tip: '㉖v152 同一标签存在多条未作废采集流水 → 留痕 ops（审计线索）。⚠️v166 判据重构：旧版按"≥2条未作废 + 位置不同"必达点名，把【框挪过位置/先后经过不同台站】当异常刷屏（现网 61 个全是这类噪音；台站只是中转点，同一框先后经 CK-06、CK-07 完全正常，v152 当初的触发案例 N26K100170 本身即误判；实测两次采集跨度 <1分钟 0 例、>10分钟 61 例，不存在毫秒级双写缺陷）。新判据只有【同一排/同列内出现 ≥2 个不同格位】（一个框不可能同时占两个格位）才升 ghost_out 必达点名人工裁决；挪位/跨模式/台站差异只留痕不吵人。判据变更后自动重置旧 7 天去重标记，避免真冲突被旧噪音标记静默一周' },
   invariantAlertOn: { grp: '告警阈值', name: '库存账实自检', unit: '开关', min: 0, max: 1, d: 1, tip: '㉖v172 每 5 分钟常驻扫两条账实不变量并 ghost_out 必达点名：②一个格位只放一个托（同格出现≥2不同托号才报；整托多码共用一格=合法放过，现网 43 处；托号缺失只留痕不吵人）③幽灵框=MES 已出库但本地账本仍在架（出库未消账，仅 outConsumeLedger≥1 时判，关档全部出库框会误报故不判）。不变量①「同码同格一条有效流水」由「重复有效流水告警」已覆盖，此处不重复。判据上线前已用真实全库核对：真撞位 0、幽灵框 0，命中即真事。0=关哨兵（不建议，等于关掉账实自动体检）' },
   forceWhyMinLen: { grp: '领料闸门', name: '强过原因最少字数', unit: '字', min: 0, max: 30, d: 6, tip: '㉖v167 重复标签点「强制继续」时原因栏的最低字数（PDA 与服务端双端校验，旧版 PDA 也绕不过）。现网强过原因大量只填「1」「。」甚至「测试」，等于没有留痕——11-12 N26K120114 就是填一个「1」把同一框重复入账，流水翻倍。除字数外还拒绝【整串只有数字/符号】的占位填写。0=关闭门槛（回退旧行为，不建议）' },
-  outConsumeLedger: { grp: '存储配置', name: '出库即消本地账', unit: '档', min: 0, max: 2, d: 1, tip: '㉖v151 出库单（直调/MES转单）落库时同步消掉本地账本行，根治"直调只调MES四接口、本地账无人消"造成的幽灵框（来料区/货架库存与待入库虚高）。1=仅真实出库单消账（移仓单不消，保留 v108 标签回流语义，默认）；2=移仓单一并消（去向为线边仓/成品仓之外的仓间转移也认离架）；0=关闭（回退旧行为，只留痕不改账）。同托兄弟码一律不连坐删除，改站内消息点名交人工处置' },
+  outConsumeLedger: { grp: '存储配置', name: '出库即消本地账', unit: '档', min: 0, max: 2, d: 1, enum: [0, 1, 2], enumLabels: { 0: '0·关闭(只留痕不改账)', 1: '1·仅真实出库消账(默认)', 2: '2·移仓一并消' }, tip: '㉖v151 出库单（直调/MES转单）落库时同步消掉本地账本行，根治"直调只调MES四接口、本地账无人消"造成的幽灵框（来料区/货架库存与待入库虚高）。1=仅真实出库单消账（移仓单不消，保留 v108 标签回流语义，默认）；2=移仓单一并消（去向为线边仓/成品仓之外的仓间转移也认离架）；0=关闭（回退旧行为，只留痕不改账）。同托兄弟码一律不连坐删除，改站内消息点名交人工处置' },
   batch:          { grp: '调度节奏', name: '单轮最多下发', unit: '单', min: 1, max: 8, d: 4, tip: '排队调度器每轮最多真实下发几单（保守节奏）' },
   transferConc:   { grp: '调度节奏', name: '移库并发上限', unit: '条', min: 0, max: 8, d: 2, tip: '㉖v196 移库/返架(transfer)在途并发上限：批量移地面/返架不再一次铺满抢车，超出部分排队、调度器按空位匀速补发（与出库共享巷道 aisleCap 闸门）。0=不限（回退旧的"发起即全部直发"行为）；默认2' },
   agingMin:       { grp: '调度节奏', name: '排队防饿死升级', unit: '分钟', min: 2, max: 120, d: 10, tip: '普通队列项等待超此时长自动按急料优先级调度' },
@@ -3446,7 +3450,7 @@ const PARAMS = {
   countSamplePct: { grp: '调度策略', name: '盘点抽样比例', unit: '%', min: 1, max: 100, d: 10, tip: '㉖v139 每次会话从盲区候选框中随机抽取的百分比（受会话上限截断）' },
   // ㉖v141 盘点下架腿发车方式（用户实锤：不要自动预下架——框何时上站台由人决定；夜间 AGV 关机断电也从根上不存在"系统半夜偷偷发车"）
   countAutoDeploy: { grp: '调度策略', name: '盘点自动发车', unit: '开关', min: 0, max: 1, d: 0, tip: '㉖v141 0=人工拉取发车（默认）：抽盘会话建单后下架腿不自动下发，人在盘点页逐框点「🚚 发车」才叫 AGV 取框——何时搬、搬几个、先搬哪个全由人掌控，AGV 关机时段零空发风险。1=自动发车（v140 前旧行为）：状态机 15 秒轮自动补发下架腿（受双腿并发上限约束），适合全程有人白班' },
-  gateMode:       { grp: '领料闸门', name: '待签收闸门模式', unit: '档', min: 0, max: 2, d: 1, tip: '物料员手里有货到待签收的领料单时能否下新单。0=关闭；1=宽限后拦（推荐）：待签收单滞留超宽限期才拦，急料单在豁免上限内不拦；2=严格：有待签收即拦（急料豁免上限内同样放行）。只拦物料员角色，管理员代下不受限' },
+  gateMode:       { grp: '领料闸门', name: '待签收闸门模式', unit: '档', min: 0, max: 2, d: 1, enum: [0, 1, 2], enumLabels: { 0: '0·关闭', 1: '1·宽限后拦(推荐)', 2: '2·严格(有待签收即拦)' }, tip: '物料员手里有货到待签收的领料单时能否下新单。0=关闭；1=宽限后拦（推荐）：待签收单滞留超宽限期才拦，急料单在豁免上限内不拦；2=严格：有待签收即拦（急料豁免上限内同样放行）。只拦物料员角色，管理员代下不受限' },
   gateGraceMin:   { grp: '领料闸门', name: '待签收宽限期', unit: '分钟', min: 0, max: 240, d: 30, tip: '模式1生效：待签收单从"备齐到站"（readyAt）起算，超过此时长仍未签收才拦新单；0=有待签收立即拦。给物料员留出去线边送货/回车间的正常时间' },
   gateRushMaxMin: { grp: '领料闸门', name: '急料豁免上限', unit: '分钟', min: 0, max: 1440, d: 120, tip: '㉖v98c 急料待签收单享受豁免的最长滞留（从备齐到站readyAt起算）：超上限照常拦——防"每单都勾急"把闸门变免死金牌、急料单囤两天不领（10/29 现场：某物料员22张急料待签收畅通下单）。0=急料永远豁免（旧行为）' },
   // ㉖v264 逾期签收冻结 + 连开限流（用户 11-25 拍板：张建旺 3 分钟连开 5 张不同零件号单钻 v235/v98c 双闸盲区）
@@ -3466,7 +3470,7 @@ const PARAMS = {
   reqSuggestDays:  { grp: '领料闸门', name: '消耗统计窗口', unit: '天', min: 3, max: 60, d: 14, tip: '㉖v137 日均消耗=近 N 天出库实发件数÷N。窗口短灵敏但易受单批大单扰动，窗口长平稳但滞后新机型切换；默认14天（两周节拍）。出库流水 90 天归档，超窗口自动截断' },
   reqSuggestCover: { grp: '领料闸门', name: '目标覆盖天数', unit: '天', min: 1, max: 14, d: 3, tip: '㉖v137 库存(在架+在途未发)可撑天数低于此值=告急入清单；建议框数=补到该天数用量所需。产线节拍快、补货频繁可降到 2；到货周期长/周末停产建议升到 4~5' },
   reqSuggestMax:   { grp: '领料闸门', name: '建议清单上限', unit: '件', min: 0, max: 200, d: 30, tip: '㉖v138 「🧠 补料建议」弹层最多展示/可一键加入的告急件数（按当前排序取前 N）。0=不限全给。现场实锤默认30时告急136件被藏106件——想一次看全调0或调大；嫌刷屏维持30。与「建议排序」配合决定你能看到哪些件' },
-  reqSuggestSort:  { grp: '领料闸门', name: '建议排序', unit: '档', min: 0, max: 2, d: 0, tip: '㉖v138 告急清单排序（截断上限下决定优先看到哪些件）。0=最急先（可撑天数升序，断供/临断线置顶，默认）；1=建议框数降序（先补占仓管运力最多的大头件，一次清库存效率高）；2=日均消耗降序（先救流水最大的产线命脉件，防停线）' },
+  reqSuggestSort:  { grp: '领料闸门', name: '建议排序', unit: '档', min: 0, max: 2, d: 0, enum: [0, 1, 2], enumLabels: { 0: '0·最急先(默认)', 1: '1·建议框数降序', 2: '2·日均消耗降序' }, tip: '㉖v138 告急清单排序（截断上限下决定优先看到哪些件）。0=最急先（可撑天数升序，断供/临断线置顶，默认）；1=建议框数降序（先补占仓管运力最多的大头件，一次清库存效率高）；2=日均消耗降序（先救流水最大的产线命脉件，防停线）' },
   // ㉖v108 看门狗配置（用户要求：判活阈值进面板；经 /api/health-ping 下发给 watchdog.ps1，服务不通时脚本用本地默认兜底）
   wdHbStaleSec:   { grp: '看门狗', name: '心跳假死阈值', unit: '秒', min: 60, max: 600, d: 180, tip: 'RCS轮询心跳停跳超此秒数判"进程假死"计一次异常。实际生效值=max(本值, RCS轮询间隔×2+60)——防轮询调大后误杀正常服务。连续异常达「重启触发阈值」次才重启服务' },
   wdFailThreshold: { grp: '看门狗', name: '重启触发阈值', unit: '次', min: 2, max: 10, d: 3, tip: '看门狗连续判异常达此次数才重启 HSAuthServer（防单次网络抖动误杀）。下限2=禁止1次即重启。另有硬限速：1小时内最多重启2次，超限停止自动救援转人工。看门狗每5分钟检查一次（间隔由计划任务控制，改后需重注册）' },
@@ -3478,6 +3482,13 @@ const PARAMS = {
   outWhKeys:      { grp: '统计口径', str: 1, name: '出库去向关键词', unit: '文本', min: 0, max: 0, d: '线边仓,成品仓', tip: '㉖v100 判定"真出库"的 MES 仓名关键词（多个用逗号分隔）。直调单去向含任一关键词=出库；全不含=移仓（如冷冲件仓/热压单件仓/代发仓）——移仓单照常可查可审计，但不计今日出库/工作量出库/周转分/呆滞判定、不盖标签"已出库"防复用戳，报表标注"移仓"。㉖v108 默认补入成品仓（用户口径：线边仓与成品仓均为真实出库）。留空=全部按出库算（回退旧口径）' },
 };
 function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { const v = (db.params || {})[k]; if (d.str) { o[k] = (typeof v === 'string') ? v : d.d; } else { o[k] = (typeof v === 'number' && Number.isFinite(v)) ? v : d.d; } } return o; }
+// ㉜v322b 参数风险分级（服务端单一来源，前端只消费不自行判定）：
+//   safe=日常档：只影响界面/通知/留存/告警提醒，改错不改变物理调度与账务；
+//   core=核心档：调度节奏/策略/领料闸门/存储结构/看门狗/落盘引擎/推送凭证/统计口径，改错可致停产或丢账。
+const PARAM_SAFE_GRPS = ['界面刷新', '通知治理', '数据保留', '告警阈值'];
+const paramRisk = (d) => (PARAM_SAFE_GRPS.includes((d && d.grp) || '') ? 'safe' : 'core');
+// 分组展示顺序单一来源：GET 随 groups 下发，前端按此渲染（旧前端写死顺序仍兼容，未知组自动追加）
+const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '告警阈值', '通知治理', '界面刷新', '数据保留', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置'];
 // ㉖v100 出库/移仓判定：直调/转单成功后系统都落"出库单"，但业务上只有转入线边仓才算出库；
 // 转冷冲件仓等其他仓是仓间移仓（实物离开本库但非生产领用）。按去向名含关键词判定（关键词=参数 outWhKeys，逗号分隔）。
 // 去向为空的旧单保守按出库（不改 LL 转单既有口径）；判据只用于【统计与展示】，消账/防重/链路等物理动作不受影响。
@@ -10774,6 +10785,51 @@ return send(res, 200, {
         return send(res, 404, { ok: false, msg: '接口不存在' });
       }
 
+      // ---- ㉜v322b 参数配置分权：从 requireAdmin 硬闸内前移，按「日常/核心」两操作键判定 ----
+      // 默认效果与旧版完全一致：两键不进角色矩阵（canFeature 缺键=false）→ 仅 admin 全通；
+      // 管理员可在权限矩阵/用户例外把 params_edit_safe（日常档）授给其他角色，core 档同理单独授。
+      // GET 只下发本人有权编辑的分组；POST 逐键判权，任一键越权整批 403 点名（与原子校验同口径）。
+      if (p === '/api/admin/params' && (req.method === 'GET' || req.method === 'POST')) {
+        const _pAdm = u.role === 'admin', _pSafe = _pAdm || canFeature(u, 'params_edit_safe'), _pCore = _pAdm || canFeature(u, 'params_edit_core');
+        if (!_pSafe && !_pCore) return send(res, 403, { ok: false, msg: '当前角色未开通「参数配置」权限，请联系管理员' });
+        if (req.method === 'GET') {
+          const cur = P();
+          const items = Object.entries(PARAMS).filter(([, d]) => !d.hide).filter(([, d]) => (paramRisk(d) === 'safe' ? _pSafe : _pCore)).map(([k, d]) => ({ k, grp: d.grp || '其他', name: d.name, unit: d.unit, min: d.min, max: d.max, def: d.d, val: cur[k], tip: d.tip, str: d.str ? 1 : 0, set: (db.params || {})[k] !== undefined, type: d.str ? 'text' : d.enum ? 'enum' : (d.unit === '开关' && d.min === 0 && d.max === 1) ? 'bool' : 'num', risk: paramRisk(d), enum: d.enum || null, enumLabels: d.enumLabels || null })); // ㉖v69 hide=下架不展示；㉖v100 str=1 文本参数；㉜v322b 只增 type/risk/enum/enumLabels 字段（旧前端忽略新字段无感）
+          return send(res, 200, { ok: true, items, groups: PARAM_GROUPS, cfgRev: db.cfgRev || 0 });
+        }
+        const b = await readBody(req);
+        const inp = b.values && typeof b.values === 'object' ? b.values : {};
+        const _noPerm = Object.keys(inp).filter((k) => PARAMS[k] && (paramRisk(PARAMS[k]) === 'safe' ? !_pSafe : !_pCore));
+        if (_noPerm.length) return send(res, 403, { ok: false, msg: '无权修改核心参数：' + _noPerm.map((k) => PARAMS[k].name).join('、') + '（需「参数配置·核心」权限）' });
+        const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
+        /* ㉜v322a 整批原子校验：旧版循环内边写 db.params 边收集 bad，混入一个非法键时合法键已被写进内存（半写 bug）。
+           现改两遍：第一遍只校验并暂存 pending（含旧值），任一键非法→整批 400 一个不碰；第二遍全过才落库。
+           留痕/响应同步升级为逐键 旧值→新值（旧值口径与 P() 一致：未设置=显示默认值）。 */
+        const pending = [], bad = [];
+        for (const [k, v] of Object.entries(inp)) {
+          const d = PARAMS[k]; if (!d) { bad.push(String(k)); continue; }
+          const _stored = (db.params || {})[k];
+          if (d.str) { // ㉖v100 文本参数：去首尾空白、限长200（关键词清单不需要更长）；空串=恢复默认由 P() 兜底逻辑处理（存空串视同自定义空=全部按出库）
+            const s = String(v == null ? '' : v).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 200);
+            const _oldS = typeof _stored === 'string' ? (_stored || '(空)') : (d.d || '(空)');
+            if (_stored !== s) pending.push({ k, v: s, txt: d.name + '=' + (s || '(空)'), det: d.name + '=' + _oldS + '→' + (s || '(空)') });
+            continue;
+          }
+          const num = Number(v);
+          if (!Number.isFinite(num) || num < d.min || num > d.max) { bad.push(d.name + '=' + v + '（应 ' + d.min + '~' + d.max + '）'); continue; }
+          const _oldN = (typeof _stored === 'number' && Number.isFinite(_stored)) ? _stored : d.d;
+          if (_stored !== num) pending.push({ k, v: num, txt: d.name + '=' + num + d.unit, det: d.name + '=' + _oldN + '→' + num + d.unit });
+        }
+        if (bad.length) return send(res, 400, { ok: false, msg: '取值不合法：' + bad.join('，') }); /* 整批拒绝：db.params 一个键都不碰 */
+        if (!pending.length) return send(res, 200, { ok: true, msg: '无改动', cfgRev: db.cfgRev || 0 });
+        db.params = db.params || {}; for (const it of pending) db.params[it.k] = it.v; /* 第二遍：全过校验才落库 */
+        const _cr = cfgBump(); save();
+        pushOps(u, '参数配置', pending.map((x) => x.k).join(' '), pending.map((x) => x.det).join(' ')); /* obj=键名列表(截80)，det=逐键旧→新(截600) */
+        console.log(`[params] ${u.name} ${pending.map((x) => x.det).join(' / ')}`);
+        startRcsTimer(); // 轮询间隔等参数即时生效，无需重启
+        return send(res, 200, { ok: true, msg: '已保存并即时生效：' + pending.map((x) => x.txt).join('，'), cfgRev: _cr });
+      }
+
       const ae = requireAdmin(a);
       if (ae) return send(res, ae.err, { ok: false, msg: ae.msg });
 
@@ -10811,11 +10867,6 @@ return send(res, 200, {
         else return send(res, 400, { ok: false, msg: '未知操作' });
         save(); return send(res, 200, { ok: true });
       }
-      if (req.method === 'GET' && p === '/api/admin/params') {
-        const cur = P();
-        const items = Object.entries(PARAMS).filter(([, d]) => !d.hide).map(([k, d]) => ({ k, grp: d.grp || '其他', name: d.name, unit: d.unit, min: d.min, max: d.max, def: d.d, val: cur[k], tip: d.tip, str: d.str ? 1 : 0, set: (db.params || {})[k] !== undefined })); // ㉖v69 hide=下架不展示（存储配置：高架固定/地面有专区）；㉖v100 str=1 文本参数（如出库去向关键词）
-        return send(res, 200, { ok: true, items, cfgRev: db.cfgRev || 0 });
-      }
       // ---- ㉖ 系统错误日志：服务器自身异常留痕（请求500/后台任务/未捕获），供控制后台定位 ----
       if (req.method === 'GET' && p === '/api/admin/syserr') {
         const lim = Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit') || '200') || 200));
@@ -10827,38 +10878,6 @@ return send(res, 200, {
         const n = (db.sysErr || []).length; db.sysErr = []; save(); pushOps(u, '清理系统错误日志', '', n + ' 条');
         return send(res, 200, { ok: true, msg: '已清理 ' + n + ' 条系统错误记录' });
       }
-      if (req.method === 'POST' && p === '/api/admin/params') {
-        const b = await readBody(req);
-        const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
-        const inp = b.values && typeof b.values === 'object' ? b.values : {};
-        /* ㉜v322a 整批原子校验：旧版循环内边写 db.params 边收集 bad，混入一个非法键时合法键已被写进内存（半写 bug）。
-           现改两遍：第一遍只校验并暂存 pending（含旧值），任一键非法→整批 400 一个不碰；第二遍全过才落库。
-           留痕/响应同步升级为逐键 旧值→新值（旧值口径与 P() 一致：未设置=显示默认值）。 */
-        const pending = [], bad = [];
-        for (const [k, v] of Object.entries(inp)) {
-          const d = PARAMS[k]; if (!d) { bad.push(String(k)); continue; }
-          const _stored = (db.params || {})[k];
-          if (d.str) { // ㉖v100 文本参数：去首尾空白、限长200（关键词清单不需要更长）；空串=恢复默认由 P() 兜底逻辑处理（存空串视同自定义空=全部按出库）
-            const s = String(v == null ? '' : v).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 200);
-            const _oldS = typeof _stored === 'string' ? (_stored || '(空)') : (d.d || '(空)');
-            if (_stored !== s) pending.push({ k, v: s, txt: d.name + '=' + (s || '(空)'), det: d.name + '=' + _oldS + '→' + (s || '(空)') });
-            continue;
-          }
-          const num = Number(v);
-          if (!Number.isFinite(num) || num < d.min || num > d.max) { bad.push(d.name + '=' + v + '（应 ' + d.min + '~' + d.max + '）'); continue; }
-          const _oldN = (typeof _stored === 'number' && Number.isFinite(_stored)) ? _stored : d.d;
-          if (_stored !== num) pending.push({ k, v: num, txt: d.name + '=' + num + d.unit, det: d.name + '=' + _oldN + '→' + num + d.unit });
-        }
-        if (bad.length) return send(res, 400, { ok: false, msg: '取值不合法：' + bad.join('，') }); /* 整批拒绝：db.params 一个键都不碰 */
-        if (!pending.length) return send(res, 200, { ok: true, msg: '无改动', cfgRev: db.cfgRev || 0 });
-        db.params = db.params || {}; for (const it of pending) db.params[it.k] = it.v; /* 第二遍：全过校验才落库 */
-        const _cr = cfgBump(); save();
-        pushOps(u, '参数配置', pending.map((x) => x.k).join(' '), pending.map((x) => x.det).join(' ')); /* obj=键名列表(截80)，det=逐键旧→新(截600) */
-        console.log(`[params] ${u.name} ${pending.map((x) => x.det).join(' / ')}`);
-        startRcsTimer(); // 轮询间隔等参数即时生效，无需重启
-        return send(res, 200, { ok: true, msg: '已保存并即时生效：' + pending.map((x) => x.txt).join('，'), cfgRev: _cr });
-      }
-
       // ---- 管理员：用户管理 ----
       if (req.method === 'GET' && p === '/api/users') {
         return send(res, 200, { ok: true, users: db.users.map(x => ({ ...safeUser(x), createdAt: x.createdAt })) });
