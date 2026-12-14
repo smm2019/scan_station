@@ -7928,7 +7928,7 @@ return send(res, 200, {
       }
       // ===== ㉖v52 分析报表：日/周/月（日=当天快照；周/月=日快照现场聚合；缺日标 missing，支持回填）=====
       if (req.method === 'GET' && p === '/api/report/analytics') {
-        if (u.role !== 'admin' && u.role !== 'warehouse') return send(res, 403, { ok: false, msg: '分析报表仅管理员/仓管员可见' });
+        if (!canFeature(u, 'page.ana')) return send(res, 403, { ok: false, msg: '分析报表仅管理员/仓管员可见' }); // ㉖v321 P4 收编 page.ana（默认=原 admin/warehouse 效果，文案逐字保留；前端 pgAna/rvGo 同键）
         const g = String(url.searchParams.get('g') || 'day'), end = String(url.searchParams.get('end') || rptDayKey(new Date()));
         if (!/^\d{4}-\d{2}-\d{2}$/.test(end) || rptDayKey(new Date(rptKeys(end))) !== end) return send(res, 400, { ok: false, msg: 'end 需为存在的日期 YYYY-MM-DD' });
         const load = (key) => { try { return JSON.parse(fs.readFileSync(path.join(RPT_DIR(), 'daily-' + key + '.json'), 'utf8')); } catch (_) { return null; } }
