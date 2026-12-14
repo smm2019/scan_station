@@ -14,6 +14,19 @@ String kOutWhKeys = "线边仓";
 /// 旧版固定 20 秒太慢（车到站屏幕还写"在途"）。服务器参数校验 3~300，此处再夹一次防脏值/离线旧值。
 int kPdaAgvRefSec = 8;
 
+/// ㉜v324 领料转入货位自动分配（服务器参数 reqToLoc* 经 login/me 下发；个人覆盖已在服务端算好）：
+/// 旧服务器无字段=保持关，建单弹层不误显"自动分配"。仅用于提示文案，分配权威在服务器。
+bool kReqToLocOn = false;
+String kReqToLocProd = "";
+String kReqToLocFin = "";
+void applyReqToLocCfg(dynamic v) {
+  if (v is Map) {
+    kReqToLocOn = v["on"] == 1 || v["on"] == true;
+    kReqToLocProd = v["prod"]?.toString().trim() ?? "";
+    kReqToLocFin = v["fin"]?.toString().trim() ?? "";
+  }
+}
+
 /// 去向是否移仓（与服务器 isMoveOrder 同判据；空去向按出库）
 bool isMoveToLoc(String to) {
   final keys = kOutWhKeys
@@ -244,6 +257,7 @@ class AuthApi {
           {String assigneeId = "",
           bool rush = false,
           String needDate = "",
+          String cat = "prod", // ㉜v324 领料类别（prod=生产 fin=成品），服务端据此自动分配转入货位
           bool confirmDup = false,
           bool confirmThrottle = false,
           bool confirmDupPart = false}) async =>
@@ -253,6 +267,7 @@ class AuthApi {
             "remark": remark,
             "assigneeId": assigneeId,
             "rush": rush,
+            "cat": cat,
             if (needDate.isNotEmpty) "needDate": needDate,
             if (confirmDup) "confirmDup": 1,
             if (confirmThrottle) "confirmThrottle": 1, // ㉖v264 连开限流确认直通
@@ -965,6 +980,7 @@ class _AuthGateState extends State<AuthGate> with WidgetsBindingObserver {
     // ㉖v209 领料AGV刷新秒数（服务器参数 pdaAgvRefSec 下发）：夹 3~300 防脏值；旧服务器无字段=保留上次值
     if (r["pdaAgvRefSec"] is num)
       kPdaAgvRefSec = (r["pdaAgvRefSec"] as num).toInt().clamp(3, 300);
+    applyReqToLocCfg(r["reqToLoc"]); // ㉜v324 转入货位自动分配配置（旧服务器无字段=保持关）
     UpgradeGate.check((r["minBuild"] as num?)?.toInt() ??
         0); // ㉖v243 强制升级闸门：低于线锁升级页，达标刷宽限凭证（旧服务器无字段=0=关闸）
     // ㉖v291 消息推送中心配置（服务端 pushCfg 下发）：存全局 + 变化时通知 MainPage 重连 SSE。
@@ -1080,6 +1096,7 @@ class _LoginPageState extends State<LoginPage> {
       // 修复：登录成功必须立即刷新全局会话，否则 Auth.user 仍是上次登录账号的残留
       Auth.user = lu;
       Auth.features = lf;
+      applyReqToLocCfg(r["reqToLoc"]); // ㉜v324 登录即同步转入货位配置，不等首轮心跳
       if (r["prefs"] != null)
         await PrefsSync.applyFromServer(r["prefs"]); // ㉖B14 登录即拉回个人偏好
       Future.delayed(const Duration(seconds: 3),

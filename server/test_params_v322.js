@@ -22,7 +22,7 @@ const USERS = [
   { username: 'pv322_none', role: 'material', password: PW, name: 'v322无权限' },
 ];
 const SAFE_GRPS = ['界面刷新', '通知治理', '数据保留', '告警阈值'];
-const GROUPS = ['调度节奏', '调度策略', '领料闸门', '告警阈值', '通知治理', '界面刷新', '数据保留', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置'];
+const GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置']; // v324 新增「领料转入货位」组（紧跟领料闸门，与 server PARAM_GROUPS 同源同步）
 const STORAGE_KEYS = ['rackCount', 'rackCols', 'rackTiers', 'gndZones', 'gndRows', 'gndCols', 'recvRows', 'recvCols'];
 const NEW_KEYS = { freezeCapH: 24, freezeCoolMin: 60, estopEscMin: 10, estopEscMaxMin: 30, alertDedupDays: 7, agvSpeedMs: 0.8, stnBufferSec: 60, stnFallbackSec: 90, stnClearSec: 120, mesTimeoutSec: 15 };
 const P_ACTS = ['参数配置', '参数重置', '参数导入', '参数导出'];
@@ -72,7 +72,7 @@ const C = (n, c, i) => { total++; if (!c) fail++; console.log(`${c ? '✅' : '�
 
     // ---------- A 分权与 GET 过滤 ----------
     const gAdm = await GET('/api/admin/params', tAdm);
-    C('A1 admin GET 200 且 groups=12 组单一来源', gAdm.status === 200 && gAdm.json && gAdm.json.ok && JSON.stringify(gAdm.json.groups) === JSON.stringify(GROUPS));
+    C('A1 admin GET 200 且 groups=' + GROUPS.length + ' 组单一来源', gAdm.status === 200 && gAdm.json && gAdm.json.ok && JSON.stringify(gAdm.json.groups) === JSON.stringify(GROUPS));
     const iAdm = gAdm.json.items || [];
     C('A2 admin 可见存储结构 8 键且 storage=1/risk=core', STORAGE_KEYS.every((k) => { const x = find(iAdm, k); return x && x.storage === 1 && x.risk === 'core'; }));
     const pk0 = find(iAdm, 'pushKey');

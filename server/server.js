@@ -3491,6 +3491,11 @@ const PARAMS = {
   stnClearSec:    { grp: '调度策略', name: '站台清台兜底', unit: '秒', min: 10, max: 900, d: 120, tip: '㉜v322c 站台清台兜底时长（原硬编码120秒）：该站无历史占台统计时按此秒数×占台系数折算等待；有统计时用实测均值，不受本值影响' },
   mesTimeoutSec:  { grp: '调度节奏', name: 'MES接口超时', unit: '秒', min: 3, max: 120, d: 15, tip: '㉜v322c MES接口超时（原硬编码15秒）：专用账号登录与查询的单请求超时。网络慢可调大；超时即判失败走既有重试/降级，不影响本地业务' },
   outWhKeys:      { grp: '统计口径', str: 1, name: '出库去向关键词', unit: '文本', min: 0, max: 0, d: '线边仓,成品仓', tip: '㉖v100 判定"真出库"的 MES 仓名关键词（多个用逗号分隔）。直调单去向含任一关键词=出库；全不含=移仓（如冷冲件仓/热压单件仓/代发仓）——移仓单照常可查可审计，但不计今日出库/工作量出库/周转分/呆滞判定、不盖标签"已出库"防复用戳，报表标注"移仓"。㉖v108 默认补入成品仓（用户口径：线边仓与成品仓均为真实出库）。留空=全部按出库算（回退旧口径）' },
+  // ㉜v324 领料转入货位自动分配（用户定案：生产→线边仓A109-1、成品→A101-1，按人可覆盖，建单即分配免扫码）
+  reqToLocOn:     { grp: '领料转入货位', name: '转入货位自动分配', unit: '开关', min: 0, max: 1, d: 1, tip: '㉜v324 1=建单时服务器按「个人映射>类别默认」自动解析转入货位并写入单据（仓管接单后无需再扫货位）；MES 查不到该码时不拦单，只在单据上留建议码供仓管一键确认。0=关闭（回退人工扫码设定位）' },
+  reqToLocProd:   { grp: '领料转入货位', str: 1, name: '生产领料默认货位', unit: '文本', min: 0, max: 0, d: 'A109-1', tip: '㉜v324 生产类领料单默认转入货位码（线边仓接驳位）。留空=该类不自动；个人映射优先于本值' },
+  reqToLocFin:    { grp: '领料转入货位', str: 1, name: '成品领料默认货位', unit: '文本', min: 0, max: 0, d: 'A101-1', tip: '㉜v324 成品类领料单默认转入货位码。留空=该类不自动；个人映射优先于本值' },
+  reqToLocByUser: { grp: '领料转入货位', str: 1, name: '按人指定货位', unit: '文本', min: 0, max: 0, d: '', tip: '㉜v324 格式 账号=货位码;账号=货位码（分号/逗号分隔，账号须已存在）。命中的账号无论生产/成品都转到指定货位，优先于类别默认；留空=全员走类别默认' },
 };
 function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { const v = (db.params || {})[k]; if (d.str) { o[k] = (typeof v === 'string') ? v : d.d; } else { o[k] = (typeof v === 'number' && Number.isFinite(v)) ? v : d.d; } } return o; }
 // ㉜v322b 参数风险分级（服务端单一来源，前端只消费不自行判定）：
@@ -3499,11 +3504,14 @@ function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { cons
 const PARAM_SAFE_GRPS = ['界面刷新', '通知治理', '数据保留', '告警阈值'];
 const paramRisk = (d) => (PARAM_SAFE_GRPS.includes((d && d.grp) || '') ? 'safe' : 'core');
 // 分组展示顺序单一来源：GET 随 groups 下发，前端按此渲染（旧前端写死顺序仍兼容，未知组自动追加）
-const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '告警阈值', '通知治理', '界面刷新', '数据保留', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置'];
+const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置'];
 // ㉖v100 出库/移仓判定：直调/转单成功后系统都落"出库单"，但业务上只有转入线边仓才算出库；
 // 转冷冲件仓等其他仓是仓间移仓（实物离开本库但非生产领用）。按去向名含关键词判定（关键词=参数 outWhKeys，逗号分隔）。
 // 去向为空的旧单保守按出库（不改 LL 转单既有口径）；判据只用于【统计与展示】，消账/防重/链路等物理动作不受影响。
 function isMoveOrder(o) { const keys = String(P().outWhKeys || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean); if (!keys.length) return false; const to = String((o && o.toLoc) || '').trim(); if (!to) return false; return !keys.some((k) => to.includes(k)); }
+// ㉜v324 个人货位映射解析（建单与 login/me 下发共用单源，防两处口径漂移）：账号=货位码，分号/逗号分隔
+function reqLocMapOf() { const m = {}; String(P().reqToLocByUser || '').split(/[;；,，]/).forEach((seg) => { const ix = seg.indexOf('='); if (ix > 0) { const un = seg.slice(0, ix).trim(), lc = seg.slice(ix + 1).trim().toUpperCase(); if (un && lc) m[un] = lc; } }); return m; }
+function reqToLocCfgOf(u) { const p = P(), mine = reqLocMapOf()[String((u && u.username) || '')] || ''; return { on: p.reqToLocOn ? 1 : 0, prod: mine || String(p.reqToLocProd || '').trim().toUpperCase(), fin: mine || String(p.reqToLocFin || '').trim().toUpperCase() }; }
 // ㉖v109 物料号形态闸（11/5 现场 DT20261105162049 实锤：直调查不到 PartCode 时 PDA 按物料编码记账，
 // 出库明细 code=162010000787 物料号冒充零件号）。真实零件号=10位66/88开头，物料号=12位16开头——形态可分。
 const _mitemShape = (s) => /^16\d{10}$/.test(String(s || '').trim());
@@ -5729,7 +5737,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
       save();
       console.log(`[login] ${u.username}(${ROLE_NAMES[u.role]}) 登录成功`);
       pushOps(u,'登录','',u.username);
-      return send(res, 200, { ok: true, token, expiresAt: Date.now() + SESSION_TTL_MS, user: safeUser(u), features: effFeatures(u), prefs: prefsFor(u.id), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf() }, { 'Set-Cookie': `hst_tok=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}` }); // ㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送配置随登录下发（网页登录后即可连 SSE）；㉛v321 features=角色矩阵+用户例外的合并结果
+      return send(res, 200, { ok: true, token, expiresAt: Date.now() + SESSION_TTL_MS, user: safeUser(u), features: effFeatures(u), prefs: prefsFor(u.id), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf(), reqToLoc: reqToLocCfgOf(u) }, { 'Set-Cookie': `hst_tok=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}` }); // ㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送配置随登录下发（网页登录后即可连 SSE）；㉛v321 features=角色矩阵+用户例外的合并结果
     }
 
     // ---- G1 健康端点：无鉴权，供PDA失联检测/运维探测/网页健康分 ----
@@ -5788,7 +5796,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
 
       // 心跳/取当前身份+功能开关（App 前台恢复与定时轮询调用；停用即时生效靠它）
       if (req.method === 'GET' && p === '/api/me') {
-        return send(res, 200, { ok: true, user: safeUser(u), features: effFeatures(u), prefs: prefsFor(u.id), uiRefreshSec: P().uiRefreshSec, outWhKeys: String(P().outWhKeys || '线边仓'), pdaAgvRefSec: P().pdaAgvRefSec, serverTime: new Date().toISOString(), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf() }); // ㉖v100 出库去向关键词下发：PDA 直调提交后按去向提示"出库单/移仓单"；㉖v209 PDA领料AGV刷新秒数下发；㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送中心配置下发（on/url/key，仅登录态接口给，供两端连 SSE）；㉛v321 features=合并用户例外
+        return send(res, 200, { ok: true, user: safeUser(u), features: effFeatures(u), prefs: prefsFor(u.id), uiRefreshSec: P().uiRefreshSec, outWhKeys: String(P().outWhKeys || '线边仓'), pdaAgvRefSec: P().pdaAgvRefSec, serverTime: new Date().toISOString(), minBuild: Number(P().minBuild) || 0, pushCfg: pushCfgOf(), reqToLoc: reqToLocCfgOf(u) }); // ㉜v324 转入货位自动分配配置随 me 下发（个人覆盖已算好） // ㉖v100 出库去向关键词下发：PDA 直调提交后按去向提示"出库单/移仓单"；㉖v209 PDA领料AGV刷新秒数下发；㉖v243 最低可用版本下发（强制升级闸门）；㉖v291 推送中心配置下发（on/url/key，仅登录态接口给，供两端连 SSE）；㉛v321 features=合并用户例外
       }
 
       // ㉖v59 个人中心：我的登录设备/会话（本人可见可踢，不含 admin 拉黑等管理动作）
@@ -10137,7 +10145,26 @@ return send(res, 200, {
             rush: b.rush === true || clean.some((i) => i.rush), // 急料：调度优先插队+催扫5分钟广播（v55 任一行急=整单急）
             rushBy: (b.rush === true || clean.some((i) => i.rush)) ? u.name : '', // ㉖v61 标急人（入队与队列控制台展示"插队·谁"）
             needDate: /^\d{4}-\d{2}-\d{2}$/.test(String(b.needDate || '')) ? String(b.needDate) : '', // 第3档 期望到货日期（PDA默认值可预填）
+            cat: b.cat === 'fin' ? 'fin' : 'prod', // ㉜v324 领料类别（生产/成品），决定自动转入货位；旧端不传默认生产
           };
+          /* ㉜v324 转入货位自动分配：个人映射>类别默认；MES 解析成功直接写 toLoc（仓管免扫码），
+             查不到/不可达不拦单——留 autoLoc 建议码，仓管详情预填一键确认（仍走人工扫码同校验通道） */
+          if (P().reqToLocOn) {
+            const _lc = reqLocMapOf()[String(u.username || '')] || String((r.cat === 'fin' ? P().reqToLocFin : P().reqToLocProd) || '').trim().toUpperCase();
+            if (_lc) {
+              let _d = null;
+              try {
+                const _q = await mesProxyFn('/api/v1/invwarehousetransfer/getwarehousemodelinfo', { loccode: _lc });
+                if (_q.ok && _q.data && _q.data.LOC_CODE) _d = _q.data;
+                else { const _q2 = await mesProxyFn('/api/v1/invwarehousetransfer/getwarehousemodelinfo', { loccode: _lc.toLowerCase() }); if (_q2.ok && _q2.data && _q2.data.LOC_CODE) _d = _q2.data; } /* MES 主档可能小写码，与 App mesLocInfo 同款大小写兜底 */
+              } catch (_) {}
+              if (_d) {
+                r.toLoc = { WAREHOUSE_CODE: String(_d.WAREHOUSE_CODE || ''), WAREHOUSE_NAME: String(_d.WAREHOUSE_NAME || ''), DISTRICT_CODE: String(_d.DISTRICT_CODE || ''), DISTRICT_NAME: String(_d.DISTRICT_NAME || ''), LOC_CODE: String(_d.LOC_CODE || _lc), LOC_NAME: String(_d.LOC_NAME || '') };
+                r.toLocAuto = 1;
+                r.history.push({ time: now.toISOString(), by: u.name, text: `自动分配转入货位：${r.toLoc.WAREHOUSE_NAME}/${r.toLoc.LOC_NAME}（${r.toLoc.LOC_CODE}）` });
+              } else { r.autoLoc = _lc; }
+            }
+          }
           db.requisitions.push(r);
           // ㉖v88 急料感知前移：物料员勾选急料的单，创建时刻通知即带🔥标识
           // （现场复盘 10/23：两笔急料单"创建→接单"仍等 9.5/10.5 分钟——旧版通知与普通单同文案，
@@ -10809,9 +10836,12 @@ return send(res, 200, {
           const d = PARAMS[k]; if (!d) { bad.push(String(k)); continue; }
           const _stored = (db.params || {})[k];
           if (d.str) { // ㉖v100 文本参数：去首尾空白、限长200（关键词清单不需要更长）；空串=恢复默认由 P() 兜底逻辑处理（存空串视同自定义空=全部按出库）
-            const s = String(v == null ? '' : v).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 200);
+            const s = String(v == null ? '' : v).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, k === 'reqToLocByUser' ? 2000 : 200); /* ㉜v324 按人映射多账号需更长 */
             if (k === 'reqHours' && s) { const _segOk = s.split(/[，,;；]/).every((x) => /^([01]?\d|2[0-3]):[0-5]\d-([01]?\d|2[0-3]):[0-5]\d$/.test(x.trim())); if (!_segOk) { bad.push(d.name + '=' + s + '（格式应 HH:MM-HH:MM，可逗号分隔多段）'); continue; } }
             if (k === 'pushUrl' && s && !/^https?:\/\/\S+$/i.test(s)) { bad.push(d.name + '=' + s + '（格式应 http(s)://地址）'); continue; }
+            // ㉜v324 转入货位码/按人映射保存即校验（400点名）：格式错或账号不存在当场拒，防建单时才暴雷
+            if ((k === 'reqToLocProd' || k === 'reqToLocFin') && s && !/^[A-Za-z0-9-]{2,24}$/.test(s)) { bad.push(d.name + '=' + s + '（货位码应2~24位字母/数字/短横线，如 A109-1；留空=该类不自动）'); continue; }
+            if (k === 'reqToLocByUser' && s) { let _ok = true; for (const _sg of s.split(/[;；,，]/).map((x) => x.trim()).filter(Boolean)) { const _ix = _sg.indexOf('='); const _un = _ix > 0 ? _sg.slice(0, _ix).trim() : '', _lc = _ix > 0 ? _sg.slice(_ix + 1).trim() : ''; if (!_un || !/^[A-Za-z0-9-]{2,24}$/.test(_lc)) { bad.push(d.name + '=' + _sg + '（格式应 账号=货位码，分号分隔）'); _ok = false; break; } if (!(db.users || []).some((x) => x.username === _un)) { bad.push(d.name + '：账号 ' + _un + ' 不存在'); _ok = false; break; } } if (!_ok) continue; }
             if (k === 'pushKey') { const _oldK = String(_stored || '') ? '已设置' : '未设置', _newK = s ? '已设置' : '未设置'; if (_stored !== s) pending.push({ k, v: s, txt: d.name + '=' + _newK, det: d.name + '=' + _oldK + '→' + _newK }); continue; }
             const _oldS = typeof _stored === 'string' ? (_stored || '(空)') : (d.d || '(空)');
             if (_stored !== s) pending.push({ k, v: s, txt: d.name + '=' + (s || '(空)'), det: d.name + '=' + _oldS + '→' + (s || '(空)') });
