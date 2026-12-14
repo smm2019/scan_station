@@ -56,11 +56,11 @@ const ROLE_NAMES = { material: '物料员', warehouse: '仓管员', inspector: '
 // ㉛v321 两级权限键：page.*=页面可见（网页页签级），无前缀=具体操作。旧14键名与值原样保留（线上已改值靠启动补键循环存续）。
 //   新增操作键默认值=旧版角色硬编码的实际效果（仓管/管理员放行→true），保证升级当天无人突然多权或少权；
 //   例外：admin 新操作键一律 true——旧版 admin 靠硬编码全通，若默认 false 会砍掉管理员现有能力。
-const _PAGE_KEYS = ['dash', 'reqs', 'short', 'queue', 'ledger', 'ctn', 'parts', 'proj', 'flow', 'fix', 'insp', 'agv', 'ana', 'exp', 'dict', 'trace', 'fool', 'inv', 'admin'];
-const _PAGE_CN = { dash: '概览', reqs: '领料单', short: '缺料反馈', queue: '备料看板', ledger: '货位账本', ctn: '容器管理', parts: '零件档案', proj: '项目', flow: '流水在线', fix: '修正与返架', insp: '检验工单', agv: '指挥舱', ana: '分析报告', exp: '导出中心', dict: '字典', trace: '追溯', fool: '防呆', inv: '盘点', admin: '控制后台' };
+const _PAGE_KEYS = ['dash', 'reqs', 'short', 'queue', 'ledger', 'ctn', 'parts', 'proj', 'flow', 'fix', 'insp', 'agv', 'ana', 'exp', 'dict', 'trace', 'fool', 'inv', 'net', 'admin']; /* ㉝v325 net=网络环境页签（含内部拓扑，默认仅仓管/admin） */
+const _PAGE_CN = { dash: '概览', reqs: '领料单', short: '缺料反馈', queue: '备料看板', ledger: '货位账本', ctn: '容器管理', parts: '零件档案', proj: '项目', flow: '流水在线', fix: '修正与返架', insp: '检验工单', agv: '指挥舱', ana: '分析报告', exp: '导出中心', dict: '字典', trace: '追溯', fool: '防呆', inv: '盘点', net: '网络环境', admin: '控制后台' };
 const _OP_NEW = { scanlog_del: '流水删除', scanlog_cancel: '流水撤销', ledger_sync: '账本同步', scanlog_sync: '流水同步', out_sync: '出库同步', count_run: '盘点执行', req_manage: '备料接单管理', dict_edit: '字典维护', proj_edit: '项目维护', label_force: '标签强制放行', label_unsee: '撤销扫码防重', agv_release: '释放叫车占位', alarm_ack: '告警认领', tf_cancel: '移库取消收口', tpl_use: '模板领料', short_submit: '缺料提交' };
 // 页面默认：复刻旧版仅有的三条可见性规则（admin页仅admin、盘点页藏物料员、分析页仅仓管/admin），其余页全角色可见=保效
-const _pageDefaults = (role) => { const o = {}; for (const k of _PAGE_KEYS) o['page.' + k] = k === 'admin' ? role === 'admin' : k === 'inv' ? role !== 'material' : k === 'ana' ? (role === 'warehouse' || role === 'admin') : true; return o; };
+const _pageDefaults = (role) => { const o = {}; for (const k of _PAGE_KEYS) o['page.' + k] = k === 'admin' ? role === 'admin' : k === 'inv' ? role !== 'material' : (k === 'ana' || k === 'net') ? (role === 'warehouse' || role === 'admin') : true; return o; }; /* ㉝v325 net 与 ana 同口径：含内部拓扑，默认仅仓管/admin */
 // 新操作键默认：仓管/admin 放行（复刻旧 role 硬编码）；tpl_use 除检验员外全员（use 仅计数、任意登录角色原本可调，v145/v175 仓管载入实锤）、short_submit 全员（物料员自助提缺料是现有能力）
 const _opDefaults = (role) => { const o = {}; const wa = role === 'warehouse' || role === 'admin'; for (const k of Object.keys(_OP_NEW)) o[k] = k === 'short_submit' ? true : k === 'tpl_use' ? role !== 'inspector' : wa; return o; };
 const DEFAULT_FEATURES = {
@@ -82,7 +82,66 @@ function effFeatures(u) { const o = Object.assign({}, (db.features && db.feature
 const _PARAM_OPS = { params_edit_safe: '参数配置·日常', params_edit_core: '参数配置·核心' };
 const FEATURE_NAMES = Object.assign({ collect: '采集录入', inventory: '盘点模式', export: '导出下载', mes_query: 'MES查询', direct_transfer: '直调转单', requisition: '领料下单', receive_confirm: '签收确认', location_reg: '位置登记', agv_monitor: 'AGV监控', agv_control: 'AGV车辆控制', admin_panel: '管理后台', inspect_mode: '检验模式', insp_assist: '检验协助控制', receiving_reg: '来料区登记' }, _OP_NEW, _PARAM_OPS, _PAGE_KEYS.reduce((m, k) => { m['page.' + k] = '页面·' + _PAGE_CN[k]; return m; }, {}));
 // 合法权限键全集（config 写入与用户覆盖共用校验；杜绝旧版无校验写脏键）
+// ㉝v325 新增 page.net（网络环境页签，_PAGE_KEYS 尾部追加）：FEATURE_NAMES/FEAT_KEYS/启动补键自动纳入，线上矩阵只增键不改值
 const FEAT_KEYS = Object.keys(FEATURE_NAMES);
+
+// ---------------- ㉝v325 网络环境（控制台「网络环境」页签数据源） ----------------
+// 静态台账=同目录 netenv_profile.json（设备/VLAN/服务/风险/差异/词典；来源=10台H3C实配导出+3张Excel台账+本机实测）。
+// 实时体检=本机网卡快照 + 白名单目标 TCP 连通探测（目标只取自台账 probe 字段与本机服务端口，不接受任何外部传入地址）。
+// 红线：台账与响应不含任何口令/凭据；探测 30s 缓存限频，绝不逐请求扫网。
+const NETENV_FILE = path.join(__dirname, 'netenv_profile.json');
+let _netenvProfile = null;
+function netenvProfile() {
+  if (_netenvProfile) return _netenvProfile;
+  try { _netenvProfile = JSON.parse(fs.readFileSync(NETENV_FILE, 'utf8')); } catch (_) { _netenvProfile = {}; }
+  return _netenvProfile;
+}
+function netenvTargets(pf) {
+  const out = [];
+  for (const d of (pf.devices || [])) if (d.probe && d.probe.ip) for (const p of (d.probe.ports || [])) out.push({ id: d.name + ':' + p, name: d.name, ip: d.probe.ip, port: p });
+  for (const s of (pf.services || [])) if (s.probe && s.host && s.port) out.push({ id: s.name + ':' + s.port, name: s.name, ip: s.host, port: s.port });
+  const wmsPort = Number((pf.site && pf.site.wmsPort) || 8099);
+  out.push({ id: 'WMS:' + wmsPort, name: 'WMS 本机服务', ip: '127.0.0.1', port: wmsPort });
+  return out;
+}
+function netenvTcp(ip, port, ms) {
+  return new Promise((resolve) => {
+    const net = require('net');
+    const t0 = Date.now();
+    let done = false;
+    const fin = (ok, err) => { if (done) return; done = true; try { sock.destroy(); } catch (_) {} resolve({ ok, ms: Date.now() - t0, err: err || '' }); };
+    const sock = net.connect({ host: ip, port });
+    sock.setTimeout(ms || 1500);
+    sock.once('connect', () => fin(true));
+    sock.once('timeout', () => fin(false, 'timeout'));
+    sock.once('error', (e) => fin(false, String((e && e.code) || 'error')));
+  });
+}
+let _netenvLive = null, _netenvLiveAt = 0, _netenvBusy = null;
+const NETENV_TTL_MS = 30 * 1000;
+async function netenvProbe(force) {
+  const now = Date.now();
+  if (!force && _netenvLive && now - _netenvLiveAt < NETENV_TTL_MS) return _netenvLive;
+  if (_netenvBusy) return _netenvBusy; /* 并发去重：同一轮探测只跑一次 */
+  _netenvBusy = (async () => {
+    const pf = netenvProfile();
+    const nics = [];
+    try {
+      const os = require('os');
+      const ifs = os.networkInterfaces();
+      for (const name of Object.keys(ifs)) for (const a of (ifs[name] || [])) {
+        if (a.family !== 'IPv4' || a.internal) continue;
+        nics.push({ name, ip: a.address, mask: a.netmask, mac: a.mac, dhcp: null });
+      }
+    } catch (_) {}
+    const targets = netenvTargets(pf);
+    const probes = await Promise.all(targets.map(async (t) => Object.assign({ id: t.id, name: t.name, ip: t.ip, port: t.port }, await netenvTcp(t.ip, t.port, 1500))));
+    _netenvLive = { at: Date.now(), nics, probes };
+    _netenvLiveAt = Date.now();
+    return _netenvLive;
+  })();
+  try { return await _netenvBusy; } finally { _netenvBusy = null; }
+}
 
 // ---------------- 存储 ----------------
 function defaultDb() {
@@ -7957,6 +8016,13 @@ return send(res, 200, {
         if (!pnU) return send(res, 400, { ok: false, msg: '缺少 pn' });
         const days = Math.min(90, Math.max(7, parseInt(url.searchParams.get('days') || '30') || 30));
         return send(res, 200, Object.assign({ ok: true, pn: pnU, win: days }, buildPnDaily(pnU, days))); // win=请求窗口天数（响应体 days 字段=逐日数组，命名防互相覆盖）
+      }
+      // ===== ㉝v325 网络环境：静态台账+实时体检（控制台「网络环境」页签；page.net 同 page.ana 口径）=====
+      if (req.method === 'GET' && p === '/api/netenv') {
+        if (!canFeature(u, 'page.net')) return send(res, 403, { ok: false, msg: '网络环境仅管理员/仓管员可见' });
+        const force = url.searchParams.get('refresh') === '1';
+        const live = await netenvProbe(force);
+        return send(res, 200, { ok: true, profile: netenvProfile(), live, serverTime: Date.now() });
       }
       // ===== ㉖v52 分析报表：日/周/月（日=当天快照；周/月=日快照现场聚合；缺日标 missing，支持回填）=====
       if (req.method === 'GET' && p === '/api/report/analytics') {

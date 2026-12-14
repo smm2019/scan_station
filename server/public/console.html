@@ -398,7 +398,7 @@ function _shRenderAgvBar(down){let b=document.getElementById('selfheal-agvbar');
 }
 function th(){const d=document.documentElement.dataset.theme=='dark'?'':'dark';document.documentElement.dataset.theme=d;localStorage.setItem('ck_th',d);$('#thb').textContent=d=='dark'?'☀️':'';PF.theme=d;if(TK)api('/api/prefs',{method:'POST',body:{theme:d}}).catch(()=>{})}
 function applyTheme(t){document.documentElement.dataset.theme=t||'';localStorage.setItem('ck_th',t||'');const b=$('#thb');if(b)b.textContent=t=='dark'?'☀️':''}
-const TABS=[['dash','📊 概览'],['reqs','📋 领料单'],['short','🧯 缺料反馈'],['queue','🚦 备料看板'],['ledger','📦 货位账本'],['ctn','🗃 容器管理'],['parts','🧩 零件档案'],['proj','📦 项目'],['flow','🌊 流水在线'],['inv','🧮 盘点'],['fix','🛠 修正与返架'],['insp','🔎 检验工单'],['agv','🤖 指挥舱'],['ana','📊 分析报告'],['exp','📤 导出中心'],['dict','🔤 字典'],['trace','🔗 追溯'],['fool','🛡 防呆'],['admin','⚙️ 控制后台']]; // ㉖v125 顶层「工作量」并入分析报告子页（go('rpt') 别名兼容）
+const TABS=[['dash','📊 概览'],['reqs','📋 领料单'],['short','🧯 缺料反馈'],['queue','🚦 备料看板'],['ledger','📦 货位账本'],['ctn','🗃 容器管理'],['parts','🧩 零件档案'],['proj','📦 项目'],['flow','🌊 流水在线'],['inv','🧮 盘点'],['fix','🛠 修正与返架'],['insp','🔎 检验工单'],['agv','🤖 指挥舱'],['ana','📊 分析报告'],['exp','📤 导出中心'],['dict','🔤 字典'],['trace','🔗 追溯'],['fool','🛡 防呆'],['net','🌐 网络环境'],['admin','⚙️ 控制后台']]; // ㉖v125 顶层「工作量」并入分析报告子页（go('rpt') 别名兼容）；㉝v325 net=网络环境（page.net 默认仅仓管/admin）
 // ㉖v113 保险③深链：hash 支持 'agv/gantt' 形式，分享链接、浏览器前进/后退都能直达指挥舱二级页
 function agvCurHash(){return (TAB==='agv'&&AGVKEY[AGVTAB])?('agv/'+AGVTAB):TAB}
 function go(t){t=String(t||'');const _s=t.indexOf('/');const _base=_s<0?t:t.slice(0,_s);const _sub=_s<0?'':t.slice(_s+1);
@@ -407,7 +407,7 @@ function go(t){t=String(t||'');const _s=t.indexOf('/');const _base=_s<0?t:t.slic
  TAB=_tgt||TAB||'dash';
  if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');if(TAB!=='dash'){go('dash');return}TAB='dash'} // ㉖v321 页面守卫：与服务端 page.* 键同口径，深链/命令面板/前进后退统一拦
  if(TAB==='agv'&&_sub&&AGVKEY[_sub])AGVTAB=AGVKEY[_sub][1]; // 深链指定子页；无子页则沿用上次所在页（保险①）
- if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);const _p=({dash:pgDash,me:pgMe,reqs:pgReqs,short:pgShort,queue:pgQueue,ledger:pgLedger,ctn:pgCtn,parts:pgParts,proj:pgProj,flow:pgFlow,inv:pgInv,fix:pgFix,insp:pgInsp,agv:pgAgv,rpt:pgRpt,ana:pgAna,exp:pgExp,dict:pgDict,trace:pgTrace,fool:pgFool,admin:pgAdmin})[TAB]();if(_p&&_p.catch)_p.catch((e)=>{try{$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题或服务未重启')+'　<button class="pill" onclick="go(\''+TAB+'\')">重试</button></div>'}catch(_){}})}
+ if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);const _p=({dash:pgDash,me:pgMe,reqs:pgReqs,short:pgShort,queue:pgQueue,ledger:pgLedger,ctn:pgCtn,parts:pgParts,proj:pgProj,flow:pgFlow,inv:pgInv,fix:pgFix,insp:pgInsp,agv:pgAgv,rpt:pgRpt,ana:pgAna,exp:pgExp,dict:pgDict,trace:pgTrace,fool:pgFool,net:pgNet,admin:pgAdmin})[TAB]();if(_p&&_p.catch)_p.catch((e)=>{try{$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题或服务未重启')+'　<button class="pill" onclick="go(\''+TAB+'\')">重试</button></div>'}catch(_){}})}
 function navBadge(n){const b=document.querySelector('#nav button');if(!b)return;let bd=b.querySelector('.navbd');if(n>0){if(!bd){bd=document.createElement('span');bd.className='navbd';b.appendChild(bd)}bd.textContent=n>9?'9+':n}else if(bd)bd.remove()}
 // ===== ㉖v52 静默刷新调度器：后台照常取数，前台不打扰 =====
 // 规则：①你正在输入/选中文字/弹窗开着/刚有过鼠标键盘动作(3秒内) → 本轮直接跳过，不取数也不改画面
@@ -1017,7 +1017,7 @@ function pgMe(){
  meDevLoad();
 }
 function ROLE_CN(r){return r=='admin'?'管理员':r=='warehouse'?'仓管员':r=='inspector'?'检验员':'物料员'}
-const FEAT_CN={requisition:'领料下单',receive_confirm:'签收确认',agv_control:'AGV车辆控制',inspect_mode:'检验模式',insp_assist:'检验协助',location_reg:'位置登记',collect:'采集录入',inventory:'盘点',export:'导出下载',mes_query:'MES查询',direct_transfer:'直调转单',admin_panel:'管理后台',agv_monitor:'AGV监控',receiving_reg:'来料区登记',scanlog_del:'流水删除',scanlog_cancel:'流水撤销',ledger_sync:'账本同步',scanlog_sync:'流水同步',out_sync:'出库同步',count_run:'盘点执行',req_manage:'备料接单管理',dict_edit:'字典维护',proj_edit:'项目维护',label_force:'标签强制放行',label_unsee:'撤销扫码防重',agv_release:'释放叫车占位',alarm_ack:'告警认领',tf_cancel:'移库取消收口',tpl_use:'模板领料',short_submit:'缺料提交',params_edit_safe:'参数配置·日常',params_edit_core:'参数配置·核心','page.dash':'页面·概览','page.reqs':'页面·领料单','page.short':'页面·缺料反馈','page.queue':'页面·备料看板','page.ledger':'页面·货位账本','page.ctn':'页面·容器管理','page.parts':'页面·零件档案','page.proj':'页面·项目','page.flow':'页面·流水在线','page.fix':'页面·修正与返架','page.insp':'页面·检验工单','page.agv':'页面·指挥舱','page.ana':'页面·分析报告','page.exp':'页面·导出中心','page.dict':'页面·字典','page.trace':'页面·追溯','page.fool':'页面·防呆','page.inv':'页面·盘点','page.admin':'页面·控制后台'}; // ㉖v214 补 receiving_reg（v120 加权限时漏登记本表→"我的"页权限标签露英文裸码，用户截图实锤；中文名与服务端 FEATURE_NAMES 同源）；㉖v321 扩至49键（16操作+19页面），我的页/例外弹窗共用
+const FEAT_CN={requisition:'领料下单',receive_confirm:'签收确认',agv_control:'AGV车辆控制',inspect_mode:'检验模式',insp_assist:'检验协助',location_reg:'位置登记',collect:'采集录入',inventory:'盘点',export:'导出下载',mes_query:'MES查询',direct_transfer:'直调转单',admin_panel:'管理后台',agv_monitor:'AGV监控',receiving_reg:'来料区登记',scanlog_del:'流水删除',scanlog_cancel:'流水撤销',ledger_sync:'账本同步',scanlog_sync:'流水同步',out_sync:'出库同步',count_run:'盘点执行',req_manage:'备料接单管理',dict_edit:'字典维护',proj_edit:'项目维护',label_force:'标签强制放行',label_unsee:'撤销扫码防重',agv_release:'释放叫车占位',alarm_ack:'告警认领',tf_cancel:'移库取消收口',tpl_use:'模板领料',short_submit:'缺料提交',params_edit_safe:'参数配置·日常',params_edit_core:'参数配置·核心','page.dash':'页面·概览','page.reqs':'页面·领料单','page.short':'页面·缺料反馈','page.queue':'页面·备料看板','page.ledger':'页面·货位账本','page.ctn':'页面·容器管理','page.parts':'页面·零件档案','page.proj':'页面·项目','page.flow':'页面·流水在线','page.fix':'页面·修正与返架','page.insp':'页面·检验工单','page.agv':'页面·指挥舱','page.ana':'页面·分析报告','page.exp':'页面·导出中心','page.dict':'页面·字典','page.trace':'页面·追溯','page.fool':'页面·防呆','page.inv':'页面·盘点','page.net':'页面·网络环境','page.admin':'页面·控制后台'}; // ㉖v214 补 receiving_reg（v120 加权限时漏登记本表→"我的"页权限标签露英文裸码，用户截图实锤；中文名与服务端 FEATURE_NAMES 同源）；㉖v321 扩至49键（16操作+19页面），我的页/例外弹窗共用
 async function meDevLoad(){const el=$('#medev');if(!el)return;
  try{const j=await api('/api/me/devices');if(!j.ok){const oldSrv=/不存在|未知|404/.test(j.msg||'');el.innerHTML='<div style="color:var(--warn);font-size:12px;line-height:1.8">'+(oldSrv?'当前服务运行的是<b>旧版代码</b>，还没有「我的登录设备」接口——<b>重启服务</b>（或按部署流程迁移/更新到新版）后即可看到活动会话列表。':'<span>'+_esc(j.msg||'接口返回异常')+'</span>')+' <button class="pill q" style="padding:2px 8px;font-size:11px" onclick="meDevLoad()">重试</button></div>';return}
   const now=Date.now();
@@ -2115,6 +2115,95 @@ async function loadDev(){try{const j=await api('/api/admin/devices');if(!j.ok){$
  +'</tbody></table></div></div></div>';}catch(_){$('#abody').innerHTML='<div class="card" style="color:var(--warn)">加载失败（服务需重启）</div>'}}
 async function adDev(dev,act){if(act=='block'&&!confirm('拉黑设备 '+dev+'？该设备将立即被踢下线且无法再登录。'))return;if(act=='kick'&&!confirm('踢下线设备 '+dev+' 的全部会话？'))return;
  try{const j=await api('/api/admin/devices',{method:'POST',body:{dev,act}});T(j.ok?'✅ 已'+({trust:'切换信任',block:'拉黑',unblock:'解除拉黑',kick:'踢下线',del:'删除'}[act]||'操作'):'❌ '+(j.msg||'失败'),j.ok?1:0);loadDev()}catch(_){T('操作失败')}}
+// ===== ㉝v325 网络环境页签：静态台账（netenv_profile.json）+ 实时体检（服务端白名单 TCP 探测，30s 缓存）=====
+// 数据红线：本页永不展示口令/凭据；172.25.1.x=总部服务器（用户定案）；台账与实配冲突处以实配为准并列差异对照。
+let NEJ=null;
+async function pgNet(silent){const _af=(U&&U.features)||{};if('page.net' in _af?_af['page.net']!==true:(U.role!=='admin'&&U.role!=='warehouse')){$('#main').innerHTML='<div class="card" style="color:var(--sub)">网络环境仅管理员/仓管员可见</div>';return}
+ if(!silent)$('#main').innerHTML='<div class="card skl" style="height:20px;margin-bottom:10px"></div><div class="card skl" style="height:200px"></div>';
+ let j;try{j=await api('/api/netenv')}catch(e){$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题')+'　<button class="pill" onclick="pgNet()">重试</button></div>';return}
+ if(!j.ok){$('#main').innerHTML='<div class="card" style="color:var(--warn)">'+(/不存在|未知|404/.test(j.msg||'')?'当前服务运行的是<b>旧版代码</b>，还没有网络环境接口——<b>重启服务</b>后本页即可使用。':_esc(j.msg||'接口返回异常'))+' <button class="pill q" onclick="pgNet()">重试</button></div>';return}
+ NEJ=j;netRender(j);clearInterval(window._netT);window._netT=setInterval(()=>{if(TAB==='net')srNet()},60000);} /* ㉝v325 静默刷新：60s 拉缓存体检（服务端 30s 缓存限频），不打扰操作 */
+function netRender(j){const P=j.profile||{},L=j.live||{},site=P.site||{},svcs=P.services||[],devs=P.devices||[],vlans=P.vlans||[],risks=P.risks||[],diff=P.docdiff||[],glo=P.glossary||[],wifi=P.wifi||{},hq=P.hqLink||{};
+ const probes=L.probes||[],nics=L.nics||[];
+ const pok=probes.filter(x=>x.ok).length,pn=probes.length;
+ const hqS=svcs.filter(s=>s.scope==='hq'),hqP=probes.filter(x=>hqS.some(s=>x.ip===s.host));
+ const hqMs=hqP.length?Math.max.apply(null,hqP.map(x=>x.ms||0)):null;
+ const r0=risks.filter(x=>x.lv==='P0').length,r1=risks.filter(x=>x.lv==='P1').length,r2=risks.filter(x=>x.lv==='P2').length;
+ const bk=devs.filter(d=>d.backup).length;
+ const nic0=nics[0]||{};
+ const kpi=(t,v,c,sub)=>'<div class="card kpi"><div style="font-size:11.5px;color:var(--sub)">'+t+'</div><div style="font-size:21px;font-weight:800;color:'+c+'">'+v+'</div><div style="font-size:10.5px;color:var(--sub)">'+sub+'</div></div>';
+ const ago=L.at?Math.max(0,Math.round((Date.now()-L.at)/1000)):null;
+ let h='<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px"><b style="font-size:15px">🌐 '+_esc((P.meta&&P.meta.title)||'网络环境')+'</b><span style="font-size:11.5px;color:var(--sub)">'+_esc((P.meta&&P.meta.updated)||'')+' 整理 · 来源：'+_esc((P.meta&&P.meta.sources)||'')+(ago!=null?' · 体检于 '+ago+' 秒前':'')+'</span><button class="pill" onclick="netRefresh(this)">🔄 重新体检</button></div>';
+ h+='<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));margin-bottom:10px">'
+  +kpi('实时连通',pok+'/'+pn,pn&&pok===pn?'var(--ok)':pok?'var(--warn)':'var(--bad)','白名单 TCP 探测（30s 缓存）')
+  +kpi('总部链路',hqMs!=null?(hqP.every(x=>x.ok)?hqMs+'ms':'不通'):'⚠️暂未获取',hqMs!=null&&hqP.every(x=>x.ok)?'var(--ok)':'var(--bad)','172.25.1.x 总部服务器 · TCP 实测')
+  +kpi('VLAN 分区',vlans.length,'var(--pri)','逻辑隔离区数量')
+  +kpi('台账设备',devs.length,'var(--pri)','备份 '+bk+'/'+devs.length+' 台')
+  +kpi('风险项',r0+r1+r2,r0?'var(--bad)':'var(--warn)','P0×'+r0+' · P1×'+r1+' · P2×'+r2)
+  +kpi('本机接入',_esc(nic0.ip||site.ip||'?'),(site.nic||'').indexOf('Wi-Fi')>=0?'var(--warn)':'var(--ok)',_esc(nic0.name||site.nic||'')+' · VLAN'+(site.vlan!=null?site.vlan:'?'))
+  +'</div>';
+ // ① 体检结论卡
+ const concl=[];
+ if(site.warn)concl.push(['warn','⚠ '+site.warn]);
+ if(hqMs!=null&&hqP.every(x=>x.ok))concl.push(['ok','✅ 总部链路当前通畅（TCP 实测 ≤'+hqMs+'ms）；MES/WMAS 依赖此链路，抖动时会出现瞬时查询失败（已加自动重试兜底）。']);
+ if(hqMs!=null&&!hqP.every(x=>x.ok))concl.push(['bad','❌ 总部链路探测失败：MES/WMAS 接口将不可用，先查防火墙/专线，再看本页「业务系统链路」。']);
+ if(r0)concl.push(['bad','❌ 存在 '+r0+' 项 P0 风险（弱口令/服务器错位/链路无监控），建议本周内处置，明细见下方风险清单。']);
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🩺 体检结论（给普通人的一句话版）</b><div style="margin-top:6px;font-size:12.5px;line-height:1.9">'+concl.map(c=>'<div style="color:var(--'+(c[0]==='ok'?'ok':c[0]==='bad'?'bad':'warn')+')">'+_esc(c[1])+'</div>').join('')+'</div><div style="font-size:11px;color:var(--sub);margin-top:4px">整体：'+_esc((P.meta&&P.meta.base)||'')+' · '+_esc((P.meta&&P.meta.note)||'')+'</div></div>';
+ // ② 拓扑 SVG（分层示意：出口→核心→汇聚→接入/AC；总部经专线）
+ const box=(x,y,w2,t1,t2,col)=>'<g><rect x="'+x+'" y="'+y+'" width="'+w2+'" height="40" rx="7" fill="'+col+'14" stroke="'+col+'" stroke-width="1.2"/><text x="'+(x+w2/2)+'" y="'+(y+17)+'" font-size="11" font-weight="700" fill="var(--txt,#333)" text-anchor="middle">'+t1+'</text><text x="'+(x+w2/2)+'" y="'+(y+32)+'" font-size="9.5" fill="var(--sub)" text-anchor="middle">'+t2+'</text></g>';
+ const ln=(x1,y1,x2,y2,dash)=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="var(--sub)" stroke-width="1.1"'+(dash?' stroke-dasharray="4 3"':'')+'/>';
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🗺 网络拓扑（分层示意）</b><div style="font-size:11px;color:var(--sub);margin:2px 0 6px">实线=本地链路 · 虚线=跨厂区专线/无线 · 地址为管理口</div><div style="overflow:auto"><svg viewBox="0 0 920 330" style="width:100%;min-width:640px;height:auto;display:block">'
+  +ln(150,50,300,50)+ln(430,50,560,50)+ln(365,90,365,120)+ln(365,160,365,190)
+  +ln(300,210,120,240)+ln(340,230,300,240)+ln(400,230,480,240)+ln(440,210,660,240)
+  +ln(690,90,690,120,true)+ln(760,160,760,190,true)
+  +box(20,30,130,'公网出口','移动 183.249.84.125','#e07000')
+  +box(300,30,130,'防火墙','10.96.0.1 · v8.0.95','#e53935')
+  +box(560,30,180,'总部服务器（172.25.1.x）','MES .141 · WMAS .155:8080','#7c86e8')
+  +box(300,120,130,'核心交换机','10.96.0.254 · 三层网关','#515bd4')
+  +box(300,190,130,'AGG 汇聚','10.96.0.250 · STP根 · 万兆','#00897b')
+  +box(40,240,160,'POE1-4 接入','.248-.245 · PoE供电 · 万兆上联','#00897b')
+  +box(230,240,160,'CJACC1-4 车间接入','.244-.241 · 千兆上联⚠瓶颈','#e07000')
+  +box(420,240,150,'AC 无线控制器','.249(台账)/10.95.0.249(实配)','#7c86e8')
+  +box(600,240,180,'37×WA7220 AP','HST-BG→12 · HST-MES→31 · HST-AGV→33','#7c86e8')
+  +box(620,120,150,'总部专线（4跳）','tracert 实测 ~37ms · 无台账⚠','#e53935')
+  +'<text x="465" y="42" font-size="9.5" fill="var(--sub)" text-anchor="middle">公网</text><text x="500" y="64" font-size="9.5" fill="var(--sub)" text-anchor="middle">专线(虚线)</text>'
+  +box(770,190,140,'本机 WMS 服务器',_esc((nic0.ip||site.ip||'?'))+' · Wi-Fi⚠ VLAN17','#e53935')
+  +'</svg></div></div>';
+ // ③ 业务系统链路
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🔗 业务系统链路（谁在哪、通不通）</b><div style="overflow:auto;margin-top:6px"><table style="width:100%;font-size:12px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">系统</th><th>地址</th><th>位置</th><th>用途</th><th>实时探测</th><th>基线（整理时实测）</th></tr></thead><tbody>'
+  +svcs.map(s=>{const pr=probes.find(x=>x.ip===s.host&&(!s.port||x.port===s.port));
+   const st=s.scope==='self'?'<span class="tag t-d" style="font-size:10.5px">本机</span>':(pr?(pr.ok?'<span class="tag t-d" style="font-size:10.5px">✅ '+pr.ms+'ms</span>':'<span class="tag t-x" style="font-size:10.5px">❌ '+_esc(pr.err||'不通')+'</span>'):'<span style="color:var(--sub);font-size:11px">不探测</span>');
+   return '<tr style="border-top:1px solid var(--line)"><td style="padding:4px"><b>'+_esc(s.name)+'</b></td><td class="mono" style="font-size:11px">'+_esc(s.host)+(s.port?':'+s.port:'')+'</td><td>'+(s.scope==='hq'?'<span class="tag t-a" style="font-size:10.5px">总部服务器</span>':s.scope==='self'?'<span class="tag t-d" style="font-size:10.5px">本机</span>':'<span class="tag t-r" style="font-size:10.5px">本地 VLAN'+s.vlan+'</span>')+'</td><td style="font-size:11.5px">'+_esc(s.use||'')+'</td><td>'+st+'</td><td style="font-size:11px;color:var(--sub)">'+_esc(s.baseline||'')+'</td></tr>'}).join('')
+  +'</tbody></table></div>'
+  +'<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--warn)12;border:1px solid var(--warn)44;font-size:12px;line-height:1.8"><b>🏢 '+_esc(hq.title||'总部链路')+'</b><br>路径：<span class="mono" style="font-size:11px">'+_esc(hq.path||'')+'</span><br>'+_esc(hq.fact||'')+'<br><span style="color:var(--warn)">'+_esc(hq.risk||'')+'</span></div></div>';
+ // ④ VLAN 卡片墙
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🧱 VLAN 分区（'+vlans.length+' 个逻辑隔离区）</b><div style="font-size:11px;color:var(--sub);margin:2px 0 6px">每个 VLAN=一个独立「房间」，产线/办公/AGV 互不串门；当前 trunk 全放行=房门都没锁（见 P1 风险）</div><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(210px,1fr))">'
+  +vlans.map(v=>'<div style="border:1px solid var(--line);border-radius:9px;padding:8px 10px"><div style="display:flex;justify-content:space-between;align-items:center"><b style="font-size:12.5px">VLAN '+v.id+' · '+_esc(v.name)+'</b></div><div class="mono" style="font-size:11px;color:var(--pri);margin:2px 0">'+_esc(v.subnet)+'</div><div style="font-size:11.5px;line-height:1.6">'+_esc(v.use)+'</div>'+(v.note?'<div style="font-size:10.5px;color:var(--warn);margin-top:3px">⚠ '+_esc(v.note)+'</div>':'')+'</div>').join('')
+  +'</div></div>';
+ // ⑤ 无线
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">📶 无线网络</b><div style="font-size:12px;color:var(--sub);margin:4px 0">'+_esc(wifi.aps||'')+' · '+_esc(wifi.security||'')+'</div><div style="overflow:auto"><table style="width:100%;font-size:12px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">SSID</th><th>实配 VLAN</th><th>规划 VLAN</th><th>用途</th><th>说明</th></tr></thead><tbody>'
+  +(wifi.ssids||[]).map(s=>'<tr style="border-top:1px solid var(--line)"><td class="mono" style="padding:4px"><b>'+_esc(s.ssid)+'</b></td><td>'+s.vlan+(s.vlan!==s.plan?' <span class="tag t-x" style="font-size:10px">偏离规划</span>':' <span class="tag t-d" style="font-size:10px">一致</span>')+'</td><td>'+s.plan+'</td><td style="font-size:11.5px">'+_esc(s.use)+'</td><td style="font-size:11px;color:var(--sub)">'+_esc(s.note||'')+'</td></tr>').join('')
+  +'</tbody></table></div></div>';
+ // ⑥ 设备台账
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🗄 设备台账（'+devs.length+' 台）</b><div style="font-size:11px;color:var(--sub);margin:2px 0 6px">口令一律不展示；「备份」=是否留有配置导出件</div><div style="overflow:auto"><table style="width:100%;font-size:12px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">设备</th><th>管理 IP</th><th>角色</th><th>规格/备注</th><th>备份</th></tr></thead><tbody>'
+  +devs.map(d=>'<tr style="border-top:1px solid var(--line)"><td style="padding:4px"><b>'+_esc(d.name)+'</b></td><td class="mono" style="font-size:11px">'+_esc(d.ip)+'</td><td style="font-size:11.5px">'+_esc(d.role)+'</td><td style="font-size:11px;color:var(--sub)">'+_esc(d.spec||'')+'</td><td>'+(d.backup?'<span class="tag t-d" style="font-size:10.5px">有</span>':'<span class="tag t-x" style="font-size:10.5px">无⚠</span>')+'</td></tr>').join('')
+  +'</tbody></table></div></div>';
+ // ⑦ 风险清单（红黄绿）
+ const lvTag={P0:['t-x','🔴 P0 立即处置'],P1:['t-p','🟡 P1 尽快安排'],P2:['t-a','🟢 P2 择机完善']};
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🚨 风险与优化清单（'+risks.length+' 项）</b><div style="margin-top:6px">'
+  +risks.map(r=>{const t=lvTag[r.lv]||['t-a',r.lv];return '<div style="border:1px solid var(--line);border-left:3px solid '+(r.lv==='P0'?'var(--bad)':r.lv==='P1'?'var(--warn)':'var(--ok)')+';border-radius:8px;padding:8px 10px;margin-bottom:6px"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="tag '+t[0]+'" style="font-size:10.5px">'+t[1]+'</span><b style="font-size:12.5px">'+_esc(r.title)+'</b></div><div style="font-size:11.5px;color:var(--sub);margin-top:4px;line-height:1.7">证据：'+_esc(r.ev)+'</div><div style="font-size:11.5px;margin-top:2px;line-height:1.7;color:var(--ok)">建议：'+_esc(r.fix)+'</div></div>'}).join('')
+  +'</div></div>';
+ // ⑧ 台账差异对照 + 名词词典
+ h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));align-items:start">'
+  +'<div class="card"><b style="font-size:13px">📋 台账 vs 实配差异对照</b><div style="overflow:auto;margin-top:6px"><table style="width:100%;font-size:11.5px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">项目</th><th>台账写的</th><th>实配/实测</th><th>判定</th></tr></thead><tbody>'
+  +diff.map(d=>'<tr style="border-top:1px solid var(--line)"><td style="padding:4px"><b>'+_esc(d.item)+'</b></td><td style="font-size:11px">'+_esc(d.doc)+'</td><td style="font-size:11px">'+_esc(d.real)+'</td><td style="font-size:11px;color:var(--warn)">'+_esc(d.judge)+'</td></tr>').join('')
+  +'</tbody></table></div></div>'
+  +'<div class="card"><b style="font-size:13px">📖 名词小词典（点开看懂）</b><div style="margin-top:6px">'
+  +glo.map(g=>'<details style="border-bottom:1px solid var(--line);padding:5px 2px"><summary style="cursor:pointer;font-size:12px;font-weight:600">'+_esc(g[0])+'</summary><div style="font-size:11.5px;color:var(--sub);padding:4px 2px;line-height:1.7">'+_esc(g[1])+'</div></details>').join('')
+  +'</div></div></div>';
+ $('#main').innerHTML=h;}
+async function netRefresh(btn){if(btn)btn.disabled=true;try{const j=await api('/api/netenv?refresh=1');if(j.ok){NEJ=j;netRender(j);T('✅ 已重新体检',1)}else T('❌ '+(j.msg||'失败'))}catch(_){T('体检失败')}if(btn)btn.disabled=false}
+const srNet=srMake((s)=>pgNet(s));
 async function pgAdmin(){const _af=(U&&U.features)||{};if('page.admin' in _af?_af['page.admin']!==true:U.role!='admin'){$('#main').innerHTML='<div class="card" style="color:var(--sub)">仅管理员可见</div>';return} // ㉖v321 接 page.admin 键（文案保留）；键缺失回落角色规则
  $('#main').innerHTML=`<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));margin-bottom:12px"><button class="pill" id="a_ops">📜 活动流</button><button class="pill" id="a_errlog">📟 设备异常</button><button class="pill" id="a_syserr">🧯 系统错误</button><button class="pill" id="a_users">👥 用户管理</button><button class="pill" id="a_perm">🔑 权限矩阵</button><button class="pill" id="a_health">💚 系统健康</button><button class="pill" id="a_params">🎛 参数配置</button><button class="pill" id="a_pub">📦 发布台</button><button class="pill" id="a_dev">📱 设备</button><button class="pill" id="a_agvw">🔐 WMAS 凭证</button></div><div id="abody">加载中…</div>`;
  ['ops','errlog','syserr','users','perm','health','params','pub','dev','agvw'].forEach(k=>{$('#a_'+k).onclick=()=>adTab(k)});adTab('ops')}

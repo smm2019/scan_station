@@ -11,7 +11,9 @@
 //  B3 复盘瘦身：重复业务 KPI（领料拒取消/呆滞）不在复盘卡，跳转按钮在位，rejC 死变量已删
 //  B4 概览KPI今日AGV搬运 go('rpt') 跳转串保留（别名兜底可达）
 const fs = require('fs'); const path = require('path'); const cp = require('child_process'); const crypto = require('crypto');
-const SRC = path.join(__dirname, 'data'); const TDIR = path.join(__dirname, 'data_e2e_v125'); const PORT = 8363; const BASE = 'http://127.0.0.1:' + PORT;
+// v325轮修复④：固定 8363 改随机段（仿 test_qtyfix_v185 先例）——历史残留实例占口时，新实例 EADDRINUSE
+// 起不来而探活打到僵尸旧库：轻则串库假象（A组全 null），重则挂死超时。随机段+env 可覆盖便于复现。
+const SRC = path.join(__dirname, 'data'); const TDIR = path.join(__dirname, 'data_e2e_v125'); const PORT = Number(process.env.RPT_PORT || (18400 + Math.floor(Math.random() * 400))); /* 18400-18799，避开 retry_v319 固定口 18319-18321 */ const BASE = 'http://127.0.0.1:' + PORT;
 fs.rmSync(TDIR, { recursive: true, force: true }); fs.mkdirSync(TDIR, { recursive: true });
 fs.copyFileSync(path.join(SRC, 'db.json'), path.join(TDIR, 'db.json'));
 fs.copyFileSync(path.join(SRC, 'secret.key'), path.join(TDIR, 'secret.key'));
@@ -34,13 +36,29 @@ const chk = (n, g, w) => { total++; const ok = JSON.stringify(g) === JSON.string
 const chkT = (n, c) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]`); };
 async function get(p2, tk) { const r = await fetch(BASE + p2, { headers: tk ? { Authorization: 'Bearer ' + tk } : {} }); return { status: r.status, json: await r.json().catch(() => ({})) }; }
 (async () => {
-  const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { const r = await fetch(BASE + '/api/health'); up = r.ok; } catch (_) {} }
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); process.exit(1); }
+  // v325轮修复①：stdout 由 pipe 改 ignore——Windows 上子进程管道写是同步的，大账本(24MB)启动
+  // [migrate]/[netmap] 日志灌满 64KB 管道缓冲区且本测试从不读 srv.stdout → 服务内任何 console.log
+  // （含 login 成功日志）同步阻塞整个事件循环 → login/watchdog 等 POST 全挂死超时（GET health 不打日志故正常）。
+  // stderr 保留 pipe：errLines 断言仍有效（错误日志量小不会灌满）。
+  const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'ignore', 'pipe'] });
+  // v325轮修复⑥（门禁挂死根因·终版）：本机 process.execPath 可能是 agent_host.exe 包装进程
+  // （--require node_cli_compat_preload.cjs 再派生真实 node）。srv.kill('SIGKILL') 只杀外壳，
+  // 真实服务变孤儿继续占口+持有继承的 stderr 管道 → runner 的 child 'close' 永远不来 → 全 PASS 仍
+  // TIMEOUT（现场取证实锤：外壳 pid 已死，真实 node 孙进程仍 LISTENING）。修法：Windows 用
+  // taskkill /T /F 整树终止（与 selftest_ci_runner.killTree 同款），再等 'exit'（15s 上限）。
+  const killAndWait = async () => { await new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; srv.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(srv.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else srv.kill('SIGKILL'); } catch (_) { try { srv.kill('SIGKILL'); } catch (__) {} fin(); } }); };
+  // v325轮修复②：探活改用 /health（无鉴权轻量端点，不扫库不算 perf）——旧用 /api/health 在 24MB
+  // 大账本下单次 >250ms，fetch 无超时逐轮堆积，服务未真正可服务时就误判就绪。窗口放宽到 30s。
+  let up = false; for (let i = 0; i < 120 && !up; i++) { await sleep(250); try { const r = await fetch(BASE + '/health', { signal: AbortSignal.timeout(2000) }); up = r.ok; } catch (_) {} }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(); process.exit(1); }
   console.log('隔离实例已就绪 (PORT ' + PORT + ') —— v125 报表整合证明');
   const errLines = []; srv.stderr.on('data', (d) => { const s = String(d); if (!/EADDRINUSE|deprecated/i.test(s)) errLines.push(s.trim()); });
   try {
-    const wh = (await (await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'v125_wh', password: 'E2e#V125!a' }) })).json()).token;
+    // v325轮修复③：登录带 30s 超时与失败可见——旧写法 fetch 无超时，服务假死时测试无声挂到被强杀
+    const _lr = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'v125_wh', password: 'E2e#V125!a' }), signal: AbortSignal.timeout(30000) });
+    const _lj = await _lr.json().catch(() => ({}));
+    if (!_lj.token) { console.log('FAIL! 登录失败 HTTP=' + _lr.status + ' body=' + JSON.stringify(_lj).slice(0, 200)); await killAndWait(); process.exit(1); }
+    const wh = _lj.token;
     // ===== A 窗口口径 =====
     const c1 = (await get('/api/agv/capacity?days=1', wh)).json;
     chk('A1 今日窗只计 T_TODAY', [c1.ok, c1.total, c1.days], [true, 1, 1]);
@@ -72,7 +90,10 @@ async function get(p2, tk) { const r = await fetch(BASE + p2, { headers: tk ? { 
   } catch (e) { console.log(e.stack); chkT('X 异常 ' + e.message, false); }
   const uncaught = errLines.filter((s) => /uncaught|referenceerror|typeerror/i.test(s));
   chkT('F 服务日志无未捕获异常', uncaught.length === 0);
-  srv.kill('SIGKILL'); fs.rmSync(TDIR, { recursive: true, force: true });
+  // v325轮修复⑤：先确认服务子进程真退出（killAndWait），再清理副本目录——旧写法 kill 后立即
+  // rmSync，与服务在途异步落盘竞态抛 ENOTEMPTY（删不动容错留给下轮开头 rmSync）。
+  await killAndWait();
+  try { fs.rmSync(TDIR, { recursive: true, force: true }); } catch (_) {}
   console.log(`\n===== v125 报表整合实例证明 ${total - fail}/${total} PASS =====`);
   process.exit(fail ? 1 : 0);
 })();

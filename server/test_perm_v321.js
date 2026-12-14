@@ -28,7 +28,10 @@ const ROLES = ['material', 'warehouse', 'inspector', 'admin'];
 const OLD14 = ['collect', 'inventory', 'export', 'mes_query', 'direct_transfer', 'requisition', 'receive_confirm', 'location_reg', 'agv_monitor', 'agv_control', 'admin_panel', 'inspect_mode', 'insp_assist', 'receiving_reg'];
 const OP16 = ['scanlog_del', 'scanlog_cancel', 'ledger_sync', 'scanlog_sync', 'out_sync', 'count_run', 'req_manage', 'dict_edit', 'proj_edit', 'label_force', 'label_unsee', 'agv_release', 'alarm_ack', 'tf_cancel', 'tpl_use', 'short_submit'];
 const PAGE19 = ['dash', 'reqs', 'short', 'queue', 'ledger', 'ctn', 'parts', 'proj', 'flow', 'fix', 'insp', 'agv', 'ana', 'exp', 'dict', 'trace', 'fool', 'inv', 'admin'].map(k => 'page.' + k);
-const KEYS49 = OLD14.concat(OP16, PAGE19);
+// ㉝v325 合法新增页面键 page.net（网络环境页签）：键集演进为 50；A4 无脏键断言同步纳入，
+//   其余迁移保效断言（旧键值零漂移/在线改值存续）口径不变。新增键默认面由 test_netenv_v325 专项验证。
+const PAGE_NEW = ['page.net'];
+const KEYS49 = OLD14.concat(OP16, PAGE19, PAGE_NEW);
 let pass = 0, fail = 0;
 const T = (id, cond, note) => { if (cond) { pass++; console.log('PASS ' + id + (note ? '  ' + note : '')); } else { fail++; console.log('FAIL ' + id + (note ? '  [' + note + ']' : '')); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -73,7 +76,7 @@ const waitDb = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - 
 
     // ===== A 迁移保效：启动补键只补缺、不改线上已改值 =====
     const db1 = getDb();
-    T('A1 四角色 49 键齐全（14旧+16操作+19页面）', ROLES.every(r => KEYS49.every(k => k in (db1.features[r] || {}))), '缺键=' + ROLES.map(r => KEYS49.filter(k => !(k in (db1.features[r] || {}))).length).join('/'));
+    T('A1 四角色 50 键齐全（14旧+16操作+19页面+v325新增page.net）', ROLES.every(r => KEYS49.every(k => k in (db1.features[r] || {}))), '缺键=' + ROLES.map(r => KEYS49.filter(k => !(k in (db1.features[r] || {}))).length).join('/'));
     T('A2 线上在线改值存续：warehouse.agv_monitor=false（管理员关过的不被默认值冲掉）', db1.features.warehouse.agv_monitor === false, '现值=' + db1.features.warehouse.agv_monitor);
     T('A3 旧 14 键值与生产原值逐一相等（零漂移）', ROLES.every(r => OLD14.every(k => !(k in (srcFeat[r] || {})) || db1.features[r][k] === srcFeat[r][k])), '');
     T('A4 矩阵无未登记脏键（config 白名单同源）', ROLES.every(r => Object.keys(db1.features[r]).every(k => KEYS49.includes(k))), '');
@@ -174,7 +177,9 @@ const waitDb = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - 
     T('X 异常', false, e.message);
     try { for (const f of fs.readdirSync(path.join(TMP, 'logs'))) console.log('  [' + f + ']\n' + fs.readFileSync(path.join(TMP, 'logs', f), 'utf8').split('\n').slice(-20).join('\n')); } catch (_) { }
   } finally {
-    try { if (child) child.kill('SIGKILL'); } catch (_) { }
+    /* v325轮：整树终止+等真退——process.execPath 可能是 agent_host.exe 包装进程（再派生真实 node），
+       child.kill 只杀外壳，真实服务变孤儿占固定口 18221 → 下轮探活打到僵尸实例挂死超时（rpt_merge 同族实锤）。 */
+    try { if (child) { await new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; child.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') require('child_process').spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else child.kill('SIGKILL'); } catch (_) { try { child.kill('SIGKILL'); } catch (__) {} fin(); } }); } } catch (_) { }
     await sleep(300);
     try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { } // 副本含生产库快照+密钥，收尾必删
     console.log('\n结果: ' + pass + ' 通过 / ' + fail + ' 失败');
