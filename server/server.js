@@ -8865,8 +8865,9 @@ return send(res, 200, {
         const b = await readBody(req);
         const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
         const m = String(b.mode || '') === 'live' ? 'live' : 'dry';
+        const _oldM = db.agvDispatchMode || 'dry'; /* ㉜v322a 留痕带 old→new（bump 行为不变：同值重提交仍递增，兼容既有测试口径） */
         db.agvDispatchMode = m; const _cr = cfgBump(); save();
-        pushOps(u,'切调度模式', m, '');
+        pushOps(u,'切调度模式', _oldM + '→' + m, '');
         console.log(`[agv-q] ${u.name} 切换调度模式 → ${m}`);
         return send(res, 200, { ok: true, mode: m, cfgRev: _cr });
       }
@@ -10782,10 +10783,10 @@ return send(res, 200, {
       }
       if (req.method === 'POST' && p === '/api/admin/pageauth') {
         const b = await readBody(req);
-        db.pageAuth = !!b.on; save();
-        pushOps(u,'看板门禁'+(db.pageAuth?'开':'关'), '', '');
-        console.log(`[admin] ${u.name} 看板页鉴权 → ${db.pageAuth ? '开' : '关'}`);
-        return send(res, 200, { ok: true, on: db.pageAuth });
+        /* ㉜v322a 纳入 cfgRev + old→new 留痕（旧版无版本号、重复提交也记一条） */
+        const _oldPA = db.pageAuth === true, _newPA = !!b.on;
+        if (_oldPA !== _newPA) { db.pageAuth = _newPA; cfgBump(); save(); pushOps(u, '看板门禁', (_oldPA ? '开' : '关') + '→' + (_newPA ? '开' : '关'), ''); console.log(`[admin] ${u.name} 看板页鉴权 ${_oldPA ? '开' : '关'}→${_newPA ? '开' : '关'}`); }
+        return send(res, 200, { ok: true, on: db.pageAuth === true });
       }
 
       // ---- ㉖B8 运营参数配置：GET 定义+当前值，POST 校验范围/乐观锁/留痕，保存即时生效 ----
@@ -10830,26 +10831,32 @@ return send(res, 200, {
         const b = await readBody(req);
         const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
         const inp = b.values && typeof b.values === 'object' ? b.values : {};
-        const changed = [], bad = [];
+        /* ㉜v322a 整批原子校验：旧版循环内边写 db.params 边收集 bad，混入一个非法键时合法键已被写进内存（半写 bug）。
+           现改两遍：第一遍只校验并暂存 pending（含旧值），任一键非法→整批 400 一个不碰；第二遍全过才落库。
+           留痕/响应同步升级为逐键 旧值→新值（旧值口径与 P() 一致：未设置=显示默认值）。 */
+        const pending = [], bad = [];
         for (const [k, v] of Object.entries(inp)) {
           const d = PARAMS[k]; if (!d) { bad.push(String(k)); continue; }
-          db.params = db.params || {};
+          const _stored = (db.params || {})[k];
           if (d.str) { // ㉖v100 文本参数：去首尾空白、限长200（关键词清单不需要更长）；空串=恢复默认由 P() 兜底逻辑处理（存空串视同自定义空=全部按出库）
             const s = String(v == null ? '' : v).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 200);
-            if (db.params[k] !== s) { db.params[k] = s; changed.push(d.name + '=' + (s || '(空)')); }
+            const _oldS = typeof _stored === 'string' ? (_stored || '(空)') : (d.d || '(空)');
+            if (_stored !== s) pending.push({ k, v: s, txt: d.name + '=' + (s || '(空)'), det: d.name + '=' + _oldS + '→' + (s || '(空)') });
             continue;
           }
           const num = Number(v);
           if (!Number.isFinite(num) || num < d.min || num > d.max) { bad.push(d.name + '=' + v + '（应 ' + d.min + '~' + d.max + '）'); continue; }
-          if (db.params[k] !== num) { db.params[k] = num; changed.push(d.name + '=' + num + d.unit); }
+          const _oldN = (typeof _stored === 'number' && Number.isFinite(_stored)) ? _stored : d.d;
+          if (_stored !== num) pending.push({ k, v: num, txt: d.name + '=' + num + d.unit, det: d.name + '=' + _oldN + '→' + num + d.unit });
         }
-        if (bad.length) return send(res, 400, { ok: false, msg: '取值不合法：' + bad.join('，') });
-        if (!changed.length) return send(res, 200, { ok: true, msg: '无改动', cfgRev: db.cfgRev || 0 });
+        if (bad.length) return send(res, 400, { ok: false, msg: '取值不合法：' + bad.join('，') }); /* 整批拒绝：db.params 一个键都不碰 */
+        if (!pending.length) return send(res, 200, { ok: true, msg: '无改动', cfgRev: db.cfgRev || 0 });
+        db.params = db.params || {}; for (const it of pending) db.params[it.k] = it.v; /* 第二遍：全过校验才落库 */
         const _cr = cfgBump(); save();
-        pushOps(u, '参数配置', changed.join(' '), '');
-        console.log(`[params] ${u.name} ${changed.join(' / ')}`);
+        pushOps(u, '参数配置', pending.map((x) => x.k).join(' '), pending.map((x) => x.det).join(' ')); /* obj=键名列表(截80)，det=逐键旧→新(截600) */
+        console.log(`[params] ${u.name} ${pending.map((x) => x.det).join(' / ')}`);
         startRcsTimer(); // 轮询间隔等参数即时生效，无需重启
-        return send(res, 200, { ok: true, msg: '已保存并即时生效：' + changed.join('，'), cfgRev: _cr });
+        return send(res, 200, { ok: true, msg: '已保存并即时生效：' + pending.map((x) => x.txt).join('，'), cfgRev: _cr });
       }
 
       // ---- 管理员：用户管理 ----
@@ -10882,9 +10889,11 @@ return send(res, 200, {
             console.log(`[users] 停用 ${t.username}，已吊销会话`);
           }
         }
+        const _oldRole = t.role; /* ㉜v322a 留痕带旧角色 */
         if (b.role && ROLES.includes(b.role)) t.role = b.role;
         if (b.name) t.name = String(b.name);
         // ㉛v321 用户级权限例外：allow=额外开、deny=额外关（deny>allow>角色矩阵）。整包替换语义：传 {} 即清空该类覆盖。
+        const _exOld = '开[' + Object.keys(t.allow || {}).join(',') + ']关[' + Object.keys(t.deny || {}).join(',') + ']'; /* ㉜v322a 例外变更前的清单（留痕 old→new；声明须在分支外，_ch 拼装在分支外引用） */
         if (b.allow !== undefined || b.deny !== undefined) {
           const _na = {}, _nd = {}, _bad = [];
           for (const [fld, dst] of [['allow', _na], ['deny', _nd]]) { const src = b[fld]; if (src === undefined) continue; if (!src || typeof src !== 'object' || Array.isArray(src)) { _bad.push(fld + ' 须为对象'); continue; } for (const [k, v] of Object.entries(src)) { if (!FEAT_KEYS.includes(k)) _bad.push('未知键 ' + k); else if (v === true) dst[k] = true; else if (v !== false) _bad.push(k + ' 值须为布尔'); } }
@@ -10903,7 +10912,7 @@ return send(res, 200, {
           if (String(b.password).length < 6) return send(res, 400, { ok: false, msg: '密码至少6位' });
           t.salt = crypto.randomBytes(16).toString('hex'); t.passHash = hashPw(b.password, t.salt); t.mustChangePw = true;
         }
-        const _ch = []; if (typeof b.enabled === 'boolean') _ch.push(b.enabled ? '启用' : '停用并吊销会话'); if (b.role) _ch.push('改角色→' + ROLE_NAMES[b.role]); if (b.name) _ch.push('改名→' + b.name); if (b.password) _ch.push('重置密码(首登需改)'); if (b.allow !== undefined || b.deny !== undefined) _ch.push('权限例外→开[' + Object.keys(t.allow || {}).join(',') + ']关[' + Object.keys(t.deny || {}).join(',') + ']');
+        const _ch = []; if (typeof b.enabled === 'boolean') _ch.push(b.enabled ? '启用' : '停用并吊销会话'); if (b.role && ROLES.includes(b.role) && b.role !== _oldRole) _ch.push('改角色→' + ROLE_NAMES[_oldRole] + '→' + ROLE_NAMES[b.role]); if (b.name) _ch.push('改名→' + b.name); if (b.password) _ch.push('重置密码(首登需改)'); if (b.allow !== undefined || b.deny !== undefined) _ch.push('权限例外→' + _exOld + '→开[' + Object.keys(t.allow || {}).join(',') + ']关[' + Object.keys(t.deny || {}).join(',') + ']'); /* ㉜v322a old→new（前缀"改角色→/权限例外→"逐字保留，test_perm_v321 D13 锚） */
         pushOps(u, '改账号', t.username, _ch.join('、'));
         save(); return send(res, 200, { ok: true, user: safeUser(t) });
       }
@@ -10919,7 +10928,7 @@ return send(res, 200, {
 
       // ---- 管理员：功能开关 ----
       if (req.method === 'GET' && p === '/api/config') {
-        return send(res, 200, { ok: true, features: db.features, roles: ROLES, roleNames: ROLE_NAMES, featureNames: FEATURE_NAMES, autoDispatch: db.autoDispatch !== false });
+        return send(res, 200, { ok: true, features: db.features, roles: ROLES, roleNames: ROLE_NAMES, featureNames: FEATURE_NAMES, autoDispatch: db.autoDispatch !== false, cfgRev: db.cfgRev || 0 }); /* ㉜v322a 补 cfgRev：前端乐观锁基线（只增字段，PDA/旧网页无感） */
       }
       if (req.method === 'PATCH' && p === '/api/config') {
         const b = await readBody(req);
@@ -10927,12 +10936,18 @@ return send(res, 200, {
           // ㉛v321 键名白名单+布尔校验：旧版浅合并无校验可写脏键（线上 material/inspector 的 insp_assist 脏值即此来源）
           const _bad = []; for (const role of ROLES) { const fr = b.features[role]; if (!fr || typeof fr !== 'object') continue; for (const [k, v] of Object.entries(fr)) { if (!FEAT_KEYS.includes(k) || typeof v !== 'boolean') _bad.push(role + '.' + k); } }
           if (_bad.length) return send(res, 400, { ok: false, msg: '权限键非法（须为已登记键且值为布尔）：' + _bad.slice(0, 8).join('、') });
+          /* ㉜v322a 逐键 diff 留痕（旧版只记套话"已更新"，出了事故查不到谁把哪个键从什么改成什么）+ 纳入 cfgRev */
+          const _fdiff = [];
+          for (const role of ROLES) { const fr = b.features[role]; if (!fr) continue; const cur = db.features[role] || {}; for (const [k, v] of Object.entries(fr)) if (cur[k] !== v) _fdiff.push(role + '.' + k + ':' + (cur[k] === undefined ? '(未设)' : cur[k]) + '→' + v); }
           for (const role of ROLES) if (b.features[role]) db.features[role] = { ...db.features[role], ...b.features[role] };
-          save(); console.log('[config] 功能开关已更新');
-          pushOps(u,'改权限开关', '', '角色功能矩阵已更新');
+          if (_fdiff.length) { const _cr = cfgBump(); save(); console.log('[config] 功能开关已更新：' + _fdiff.join(' ')); pushOps(u, '改权限开关', _fdiff.length + ' 键', _fdiff.join(' ')); }
         }
-        if (typeof b.autoDispatch === 'boolean') { db.autoDispatch = b.autoDispatch; save(); console.log(`[config] 接单即派=${b.autoDispatch}`); }
-        return send(res, 200, { ok: true, features: db.features, autoDispatch: db.autoDispatch !== false });
+        /* ㉜v322a 接单即派纳入统一治理：旧版零审计零 cfgBump（改开关不留痕、乐观锁看不见）；现值变化才写+留痕+bump */
+        if (typeof b.autoDispatch === 'boolean') {
+          const _oldAD = db.autoDispatch !== false;
+          if (_oldAD !== b.autoDispatch) { db.autoDispatch = b.autoDispatch; const _cr = cfgBump(); save(); pushOps(u, '接单即派', (_oldAD ? '开' : '关') + '→' + (b.autoDispatch ? '开' : '关'), ''); console.log(`[config] ${u.name} 接单即派 ${_oldAD ? '开' : '关'}→${b.autoDispatch ? '开' : '关'}`); }
+        }
+        return send(res, 200, { ok: true, features: db.features, autoDispatch: db.autoDispatch !== false, cfgRev: db.cfgRev || 0 });
       }
       // ---- ㉕B1 活动流审计：GET /api/admin/ops?by=&limit= 倒序 ----
       if (req.method === 'GET' && p === '/api/admin/ops') {
