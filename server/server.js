@@ -3944,7 +3944,7 @@ function bookingFulfill(w, user, pn, got, want, byName, gotQty, shortMode) {
     const open = (db.requisitions || []).find((r) => ['pending', 'accepted'].includes(r.status) && (r.items || []).some((i) => String(i.partNo || '').toUpperCase() === pn));
     if (open) { w.filledReq = 'dup'; notify(user.id, 'watch_in', `📦 预约达成但已有未完结领料单 ${open.no}（含零件 ${pn}），未重复开单。可在那张单里核销，或先处理后再预约`, open.id); return; }
     if (w.auto === false && shortMode !== 'manual') { w.filledReq = 'auto-off'; notify(user.id, 'watch_in', `📦 预约达成：零件 ${pn} 到料 ${got}/${want} 框（你设置了不自动开单）。请自行开领料单或联系仓管`, ''); (db.users || []).filter((x) => x.enabled && x.role === 'warehouse').forEach((x) => notify(x.id, 'watch_in', `📦 预约到货：${user.name} 预订的零件 ${pn} 已到 ${got} 框（目标 ${want}）`, '')); return; }
-    const canReq = (db.features[user.role] || {}).requisition === true;
+    const canReq = canFeature(user, 'requisition'); // ㉖v321 P2 预约自动开单同走三段式（用户级例外可放行/封禁）
     if (!canReq) { w.filledReq = 'no-perm'; notify(user.id, 'watch_in', `📦 预约达成：零件 ${pn} 到料 ${got}/${want} 框。当前角色未开领料权限，已转告仓管备料`, ''); (db.users || []).filter((x) => x.enabled && x.role === 'warehouse').forEach((x) => notify(x.id, 'watch_in', `📦 预约到货：${user.name} 预订的零件 ${pn} 已到 ${got} 框，请安排备料`, '')); return; }
     // ㉖v102 件数换算（10/30 现场事故：预订2框→自动开单 qty=2"件"，领料行 qty 语义是件，建议对着300件/框的整筐报"严重超发白搬298件"）：
     // 需求件数=到料框的件数累计（随 got 增量同步累计，跨日精确）；账本件数取不到（q全空/升级前旧计数）才回退框数并在文案标注请核对。
@@ -5816,7 +5816,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
 
       // ================= 货位账本同步（PDA 全量推送；仓管/管理员可写，读取走公开接口） =================
       if (req.method === 'POST' && p === '/api/ledger/sync') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可同步货位账本' });
+        if (!canFeature(u, 'ledger_sync')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可同步货位账本' }); // ㉖v321 P2 功能键（默认复刻原角色效果）
         const b = await readBody(req);
         noteDiagPulse(u, b.diag); // ㉖v199d 诊断搭车：世代闸拒绝后仍留快照（世代卡死正是最需要诊断的时刻）
         const raw = Array.isArray(b.items) ? b.items : [];
@@ -6134,7 +6134,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
       }
       // ================= 采集流水 / 出库单同步（PDA 全量推送，仓管/管理员） =================
       if (req.method === 'POST' && p === '/api/scanlog/sync') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可同步采集流水' });
+        if (!canFeature(u, 'scanlog_sync')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可同步采集流水' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         noteDiagPulse(u, b.diag); // ㉖v199d 诊断搭车·流水通道：账本推送哑死时流水仍在推，诊断照收（11-17哑死形态正是靠这条腿拿到体检包）
         const raw = Array.isArray(b.items) ? b.items : [];
@@ -6296,7 +6296,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
       // ===== ㉖v98c 物料号补录批量上收（PDA 补录工具）：items=[{c:标签,pn:零件号,mc:物料号}] =====
       // 双写：①零件号→物料号字典（同零件号老标签自动回补）②标签级修正表（同零件多物料号时以实测标签为准，优先级最高）
       if (req.method === 'POST' && p === '/api/mitem/batch') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可补录物料号' });
+        if (!canFeature(u, 'dict_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可补录物料号' }); // ㉖v321 P2 功能键（与字典补录同键）
         const b = await readBody(req);
         const raw = Array.isArray(b.items) ? b.items : [];
         if (!raw.length) return send(res, 400, { ok: false, msg: 'items 为空' });
@@ -6351,7 +6351,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
       }
       // 删除某批次采集流水（PDA 删批同步电脑，防看板残留）
       if (req.method === 'POST' && p === '/api/scanlog/delete') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可删除流水' });
+        if (!canFeature(u, 'scanlog_del')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可删除流水' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         const batch = String(b.batch || '').trim();
         if (!batch) return send(res, 400, { ok: false, msg: '缺少 batch' });
@@ -6515,7 +6515,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
         return send(res, 200, { ok: true, loc });
       }
       if (req.method === 'POST' && p === '/api/scanlog/cancel') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可作废流水' });
+        if (!canFeature(u, 'scanlog_cancel')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可作废流水' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         const key = String(b.k || '').trim();
         const rec = (db.scanlog || {})[key];
@@ -7729,7 +7729,7 @@ return send(res, 200, {
       }
       // ---- ㉖G8 批量补录：items=[{pn,nm,mc}] 或 text="零件号,名称[,物料号]"逐行；仅仓管/管理员；进字典+活动流 ----
       if (req.method === 'POST' && p === '/api/dict') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可补录物料字典' });
+        if (!canFeature(u, 'dict_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可补录物料字典' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         let pairs = [];
         if (Array.isArray(b.items)) pairs = b.items.map((it) => [String((it && it.pn) || ''), String((it && it.nm) || ''), String((it && it.mc) || '')]);
@@ -7769,7 +7769,7 @@ return send(res, 200, {
         return send(res, 200, { ok: true, list: Object.entries(db.projDict || {}).map(([code, v]) => ({ code, nm: (v && v.nm) || '' })).sort((a, b) => String(b.code).localeCompare(String(a.code))), map: db.projMap || {} }); // 登录可读：PDA 缓存 + 网页筛选共用
       }
       if (req.method === 'POST' && p === '/api/proj/set') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目字典' });
+        if (!canFeature(u, 'proj_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目字典' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         db.projDict = db.projDict || {}; db.projMap = db.projMap || {};
         let pairs = [];
@@ -7793,11 +7793,11 @@ return send(res, 200, {
         return send(res, 200, { ok: true, set, cleared, newCodes, bad, dict: Object.keys(db.projDict).length, mapped: Object.keys(db.projMap).length });
       }
       if (req.method === 'POST' && p === '/api/proj/suggest') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可执行' });
+        if (!canFeature(u, 'proj_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可执行' }); // ㉖v321 P2 功能键
         try { return send(res, 200, projSuggest()); } catch (e) { return send(res, 500, { ok: false, msg: String(e.message || e) }); }
       }
       if (req.method === 'POST' && p === '/api/proj/rm') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目字典' });
+        if (!canFeature(u, 'proj_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目字典' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         const code = String(b.code || '').toUpperCase().trim();
         if (!db.projDict || !db.projDict[code]) return send(res, 400, { ok: false, msg: '项目码不存在' });
@@ -7810,7 +7810,7 @@ return send(res, 200, {
       }
       // ---- ㉖v133 行级编辑 /api/proj/upd：项目名改名 + 零件挂上/解绑（nm 字段 v101 起就有，网页从未给入口）----
       if (req.method === 'POST' && p === '/api/proj/upd') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目字典' });
+        if (!canFeature(u, 'proj_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目字典' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         const code = String(b.code || '').toUpperCase().trim();
         if (!db.projDict || !db.projDict[code]) return send(res, 400, { ok: false, msg: '项目码不存在' });
@@ -7830,7 +7830,7 @@ return send(res, 200, {
         return send(res, 200, { ok: true, map: db.projGroundMap || {} }); // 登录可读：PDA 缓存 + 网页维护共用
       }
       if (req.method === 'POST' && p === '/api/proj/ground/set') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目地面区' });
+        if (!canFeature(u, 'proj_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可维护项目地面区' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         const code = String(b.code || '').toUpperCase().trim();
         const zone = String(b.zone || '').toUpperCase().trim();
@@ -7845,7 +7845,7 @@ return send(res, 200, {
       }
       // ---- ㉖G8 交叉自愈：凡同一零件号在 ledger/scanlog/outbound 任一处有名字，补进字典无名项（零外部请求）----
       if (req.method === 'POST' && p === '/api/dict/heal') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可执行' });
+        if (!canFeature(u, 'dict_edit')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可执行' }); // ㉖v321 P2 功能键
         db.itemDict = db.itemDict || {};
         const cand = {};
         const give = (pn, nm) => { pn = String(pn || '').toUpperCase().trim(); nm = String(nm || '').replace(/\uFFFD/g, '').trim(); if (!pn || !nm || pn.length > 40 || nm.length > 80) return; if (!cand[pn]) cand[pn] = nm.slice(0, 80); };
@@ -9073,7 +9073,7 @@ return send(res, 200, {
         return send(res, 200, { ok: true, list: list2, freeStns: AGV_STNS.filter((st) => inspStationFree(st, Date.now())), aliases: AGV_STNS.reduce((m, c) => { const a = stnAlias(c); if (a) m[c] = a; return m }, {}) }); // ㉖ 附空闲台：PDA 协助下架选台不再依赖先搜索
       }
       // ===== ㉖v123 货架AGV盘点（盲区随机抽盘）端点块 =====
-      const isWhC = u.role === 'warehouse' || u.role === 'admin';
+      const isWhC = canFeature(u, 'count_run'); // ㉖v321 P2 收编功能键（默认值=原仓管/管理员，用户级例外经 canFeature 三段式生效）
       if (req.method === 'POST' && p === '/api/count/start') { // 发起盲区抽盘会话：从盲区候选按抽样比例随机抽、受会话上限截断，逐框建工单
         // ㉖v174c 双入口整合：b.codes 非空=【点名盘指定框发起】（PDA 盘点模块"货架AGV盲区抽盘"统一通道，
         //   指定框复用同一双腿搬运/到台核对/钉死归位状态机）；codes 空=原随机抽盘，行为不变。
@@ -9584,7 +9584,7 @@ return send(res, 200, {
         return send(res, 200, { ok: true, msg: stn + ' 已清台' });
       }
       if (req.method === 'POST' && p === '/api/outbound/sync') {
-        if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可同步出库单' });
+        if (!canFeature(u, 'out_sync')) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可同步出库单' }); // ㉖v321 P2 功能键
         const b = await readBody(req);
         const no = String(b.orderNo || '').trim();
         if (!no) return send(res, 400, { ok: false, msg: '缺少 orderNo' });
@@ -9692,9 +9692,9 @@ return send(res, 200, {
         return send(res, 200, { ok: true, count: clean.length });
       }
       if (p === '/api/requisitions' || p.startsWith('/api/requisitions/') || p === '/api/req-templates' || p.startsWith('/api/req-templates/') || p === '/api/notifications' || p.startsWith('/api/notifications/') || p === '/api/req/preview' || p === '/api/shortages' || p.startsWith('/api/shortages/') || p === '/api/req/last') { // ㉖v62 模板路由并入领料块（此前落入管理员闸门）；㉖v175 预占预览并入本块（不列则落 requireAdmin，物料员无法预览）；㉖v178 缺料反馈同（物料员要能提交）；㉖v179 末次领料同（物料员预约/缺料分享要用）
-        const canReq = (db.features[u.role] || {}).requisition === true;
-        const canRcv = (db.features[u.role] || {}).receive_confirm === true;
-        const isWh = u.role === 'warehouse' || u.role === 'admin';
+        const canReq = canFeature(u, 'requisition');
+        const canRcv = canFeature(u, 'receive_confirm');
+        const isWh = canFeature(u, 'req_manage'); // ㉖v321 P2 收编功能键（默认=原仓管/管理员；三段式支持用户级例外）
 
 // ㉖v137 补料建议：按出库实况日均消耗预估"还能撑几天"，告急件给建议框数（纯只读，不下单不拦截）
         // 口径：日均=近 reqSuggestDays 天出库实发件数÷窗口；可撑=（在架件+在途未发件）÷日均；
