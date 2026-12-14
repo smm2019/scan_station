@@ -10800,28 +10800,19 @@ return send(res, 200, {
       // 默认效果与旧版完全一致：两键不进角色矩阵（canFeature 缺键=false）→ 仅 admin 全通；
       // 管理员可在权限矩阵/用户例外把 params_edit_safe（日常档）授给其他角色，core 档同理单独授。
       // GET 只下发本人有权编辑的分组；POST 逐键判权，任一键越权整批 403 点名（与原子校验同口径）。
-      if (p === '/api/admin/params' && (req.method === 'GET' || req.method === 'POST')) {
-        const _pAdm = u.role === 'admin', _pSafe = _pAdm || canFeature(u, 'params_edit_safe'), _pCore = _pAdm || canFeature(u, 'params_edit_core');
-        if (!_pSafe && !_pCore) return send(res, 403, { ok: false, msg: '当前角色未开通「参数配置」权限，请联系管理员' });
-        if (req.method === 'GET') {
-          const cur = P();
-          const items = Object.entries(PARAMS).filter(([, d]) => !d.hide).filter(([, d]) => (paramRisk(d) === 'safe' ? _pSafe : _pCore)).map(([k, d]) => ({ k, grp: d.grp || '其他', name: d.name, unit: d.unit, min: d.min, max: d.max, def: d.d, val: cur[k], tip: d.tip, str: d.str ? 1 : 0, set: (db.params || {})[k] !== undefined, type: d.str ? 'text' : d.enum ? 'enum' : (d.unit === '开关' && d.min === 0 && d.max === 1) ? 'bool' : 'num', risk: paramRisk(d), enum: d.enum || null, enumLabels: d.enumLabels || null })); // ㉖v69 hide=下架不展示；㉖v100 str=1 文本参数；㉜v322b 只增 type/risk/enum/enumLabels 字段（旧前端忽略新字段无感）
-          return send(res, 200, { ok: true, items, groups: PARAM_GROUPS, cfgRev: db.cfgRev || 0 });
-        }
-        const b = await readBody(req);
-        const inp = b.values && typeof b.values === 'object' ? b.values : {};
-        const _noPerm = Object.keys(inp).filter((k) => PARAMS[k] && (paramRisk(PARAMS[k]) === 'safe' ? !_pSafe : !_pCore));
-        if (_noPerm.length) return send(res, 403, { ok: false, msg: '无权修改核心参数：' + _noPerm.map((k) => PARAMS[k].name).join('、') + '（需「参数配置·核心」权限）' });
-        const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
-        /* ㉜v322a 整批原子校验：旧版循环内边写 db.params 边收集 bad，混入一个非法键时合法键已被写进内存（半写 bug）。
-           现改两遍：第一遍只校验并暂存 pending（含旧值），任一键非法→整批 400 一个不碰；第二遍全过才落库。
-           留痕/响应同步升级为逐键 旧值→新值（旧值口径与 P() 一致：未设置=显示默认值）。 */
+      /* ㉜v322d 共用校验第一遍：POST 保存与批量导入同一套规则（原子两遍式的第一遍，只校验暂存不落库）。
+         str 清洗/限长200/空串语义与旧版逐字一致；新增 reqHours/pushUrl 保存时格式校验（400 点名；
+         运行时时段闸门解析失败仍自动放行=存量脏值兼容，G6 语义不动）。pushKey 审计脱敏：det/txt 只落「已设置/未设置」态。 */
+      const _paramsCheck = (inp) => {
         const pending = [], bad = [];
         for (const [k, v] of Object.entries(inp)) {
           const d = PARAMS[k]; if (!d) { bad.push(String(k)); continue; }
           const _stored = (db.params || {})[k];
           if (d.str) { // ㉖v100 文本参数：去首尾空白、限长200（关键词清单不需要更长）；空串=恢复默认由 P() 兜底逻辑处理（存空串视同自定义空=全部按出库）
             const s = String(v == null ? '' : v).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, 200);
+            if (k === 'reqHours' && s) { const _segOk = s.split(/[，,;；]/).every((x) => /^([01]?\d|2[0-3]):[0-5]\d-([01]?\d|2[0-3]):[0-5]\d$/.test(x.trim())); if (!_segOk) { bad.push(d.name + '=' + s + '（格式应 HH:MM-HH:MM，可逗号分隔多段）'); continue; } }
+            if (k === 'pushUrl' && s && !/^https?:\/\/\S+$/i.test(s)) { bad.push(d.name + '=' + s + '（格式应 http(s)://地址）'); continue; }
+            if (k === 'pushKey') { const _oldK = String(_stored || '') ? '已设置' : '未设置', _newK = s ? '已设置' : '未设置'; if (_stored !== s) pending.push({ k, v: s, txt: d.name + '=' + _newK, det: d.name + '=' + _oldK + '→' + _newK }); continue; }
             const _oldS = typeof _stored === 'string' ? (_stored || '(空)') : (d.d || '(空)');
             if (_stored !== s) pending.push({ k, v: s, txt: d.name + '=' + (s || '(空)'), det: d.name + '=' + _oldS + '→' + (s || '(空)') });
             continue;
@@ -10831,6 +10822,27 @@ return send(res, 200, {
           const _oldN = (typeof _stored === 'number' && Number.isFinite(_stored)) ? _stored : d.d;
           if (_stored !== num) pending.push({ k, v: num, txt: d.name + '=' + num + d.unit, det: d.name + '=' + _oldN + '→' + num + d.unit });
         }
+        return { pending, bad };
+      };
+      const _paramsNoPerm = (inp, _pSafe, _pCore) => Object.keys(inp).filter((k) => PARAMS[k] && (paramRisk(PARAMS[k]) === 'safe' ? !_pSafe : !_pCore));
+      if (p === '/api/admin/params' && (req.method === 'GET' || req.method === 'POST')) {
+        const _pAdm = u.role === 'admin', _pSafe = _pAdm || canFeature(u, 'params_edit_safe'), _pCore = _pAdm || canFeature(u, 'params_edit_core');
+        if (!_pSafe && !_pCore) return send(res, 403, { ok: false, msg: '当前角色未开通「参数配置」权限，请联系管理员' });
+        if (req.method === 'GET') {
+          const cur = P();
+          const items = Object.entries(PARAMS).filter(([, d]) => !d.hide || _pCore).filter(([, d]) => (paramRisk(d) === 'safe' ? _pSafe : _pCore)).map(([k, d]) => ({ k, grp: d.grp || '其他', name: d.name, unit: d.unit, min: d.min, max: d.max, def: d.d, val: k === 'pushKey' ? '' : cur[k], tip: d.tip, str: d.str ? 1 : 0, set: (db.params || {})[k] !== undefined, type: d.str ? 'text' : d.enum ? 'enum' : (d.unit === '开关' && d.min === 0 && d.max === 1) ? 'bool' : 'num', risk: paramRisk(d), enum: d.enum || null, enumLabels: d.enumLabels || null, ...(d.hide ? { storage: 1 } : {}), ...(k === 'pushKey' ? { secret: 1, keySet: !!String((db.params || {}).pushKey || '') } : {}) })); // ㉖v69 hide 原=下架不展示；㉜v322d 存储结构键改按核心权限可见（storage:1 前端警示）；㉖v100 str=1 文本参数；㉜v322b 只增 type/risk/enum/enumLabels；㉜v322d pushKey 面板脱敏（val 恒空+secret/keySet，真钥只经 /api/me pushCfg 功能性下发给登录端，SSE 订阅不受影响）
+          return send(res, 200, { ok: true, items, groups: PARAM_GROUPS, cfgRev: db.cfgRev || 0 });
+        }
+        const b = await readBody(req);
+        const inp = b.values && typeof b.values === 'object' ? b.values : {};
+        const _noPerm = Object.keys(inp).filter((k) => PARAMS[k] && (paramRisk(PARAMS[k]) === 'safe' ? !_pSafe : !_pCore));
+        if (_noPerm.length) return send(res, 403, { ok: false, msg: '无权修改核心参数：' + _noPerm.map((k) => PARAMS[k].name).join('、') + '（需「参数配置·核心」权限）' });
+        const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
+        /* ㉜v322a 整批原子校验：旧版循环内边写 db.params 边收集 bad，混入一个非法键时合法键已被写进内存（半写 bug）。
+           现改两遍：第一遍只校验并暂存 pending（含旧值），任一键非法→整批 400 一个不碰；第二遍全过才落库。
+           留痕/响应同步升级为逐键 旧值→新值（旧值口径与 P() 一致：未设置=显示默认值）。
+           ㉜v322d 第一遍提取为 _paramsCheck 共用助手（导入同规则），并新增 reqHours/pushUrl 格式校验与 pushKey 审计脱敏。 */
+        const { pending, bad } = _paramsCheck(inp);
         if (bad.length) return send(res, 400, { ok: false, msg: '取值不合法：' + bad.join('，') }); /* 整批拒绝：db.params 一个键都不碰 */
         if (!pending.length) return send(res, 200, { ok: true, msg: '无改动', cfgRev: db.cfgRev || 0 });
         db.params = db.params || {}; for (const it of pending) db.params[it.k] = it.v; /* 第二遍：全过校验才落库 */
@@ -10839,6 +10851,92 @@ return send(res, 200, {
         console.log(`[params] ${u.name} ${pending.map((x) => x.det).join(' / ')}`);
         startRcsTimer(); // 轮询间隔等参数即时生效，无需重启
         return send(res, 200, { ok: true, msg: '已保存并即时生效：' + pending.map((x) => x.txt).join('，'), cfgRev: _cr });
+      }
+
+      /* ㉜v322d 恢复默认（按键 keys / 按组 grp 二选一）：删自定义存储键→P() 回落定义默认值。
+         分权/乐观锁/留痕与 POST 保存同口径；只动已自定义的键，未自定义键跳过（无改动不 bump）。 */
+      if (req.method === 'POST' && p === '/api/admin/params/reset') {
+        const _pAdm = u.role === 'admin', _pSafe = _pAdm || canFeature(u, 'params_edit_safe'), _pCore = _pAdm || canFeature(u, 'params_edit_core');
+        if (!_pSafe && !_pCore) return send(res, 403, { ok: false, msg: '当前角色未开通「参数配置」权限，请联系管理员' });
+        const b = await readBody(req);
+        const _keysIn = Array.isArray(b.keys) ? b.keys.map(String) : null, _grpIn = (typeof b.grp === 'string' && b.grp.trim()) ? b.grp.trim() : null;
+        if (_keysIn && _grpIn) return send(res, 400, { ok: false, msg: 'keys 与 grp 二选一' });
+        if (!_keysIn && !_grpIn) return send(res, 400, { ok: false, msg: '需指定 keys（键名数组）或 grp（组名）' });
+        if (_keysIn) { const _unk = _keysIn.filter((k) => !PARAMS[k]); if (_unk.length) return send(res, 400, { ok: false, msg: '取值不合法：' + _unk.join('，') }); }
+        const _targets = Object.keys(PARAMS).filter((k) => (_keysIn ? _keysIn.includes(k) : (PARAMS[k].grp || '其他') === _grpIn));
+        const _noPerm = _targets.filter((k) => (paramRisk(PARAMS[k]) === 'safe' ? !_pSafe : !_pCore));
+        if (_noPerm.length) return send(res, 403, { ok: false, msg: '无权修改核心参数：' + _noPerm.map((k) => PARAMS[k].name).join('、') + '（需「参数配置·核心」权限）' });
+        const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
+        const _done = [], _det = [];
+        for (const k of _targets) {
+          const _stored = (db.params || {})[k]; if (_stored === undefined) continue;
+          const d = PARAMS[k];
+          if (k === 'pushKey') _det.push(d.name + '=' + (String(_stored || '') ? '已设置' : '未设置') + '→默认(未设置)');
+          else if (d.str) _det.push(d.name + '=' + (typeof _stored === 'string' ? (_stored || '(空)') : String(_stored)) + '→默认(' + (d.d || '(空)') + ')');
+          else _det.push(d.name + '=' + _stored + '→默认(' + d.d + d.unit + ')');
+          delete db.params[k]; _done.push(k);
+        }
+        if (!_done.length) return send(res, 200, { ok: true, msg: '无改动', cfgRev: db.cfgRev || 0 });
+        const _cr = cfgBump(); save();
+        pushOps(u, '参数重置', _done.join(' '), _det.join(' ')); /* obj=键名列表(截80)，det=逐键旧值→默认(截600，密钥脱敏) */
+        console.log(`[params] ${u.name} 恢复默认 ${_det.join(' / ')}`);
+        startRcsTimer();
+        return send(res, 200, { ok: true, msg: '已恢复默认：' + _done.map((k) => PARAMS[k].name).join('，'), cfgRev: _cr });
+      }
+
+      /* ㉜v322d 参数导出：按本人权限口径导出已存储自定义键值（含存储结构键，仅核心权限可见）；
+         密钥类参数一律不导出（数据离开服务器不落明文）；读操作也留痕=可追查谁带走了一份配置。 */
+      if (req.method === 'GET' && p === '/api/admin/params/export') {
+        const _pAdm = u.role === 'admin', _pSafe = _pAdm || canFeature(u, 'params_edit_safe'), _pCore = _pAdm || canFeature(u, 'params_edit_core');
+        if (!_pSafe && !_pCore) return send(res, 403, { ok: false, msg: '当前角色未开通「参数配置」权限，请联系管理员' });
+        const out = {};
+        for (const [k, v] of Object.entries(db.params || {})) {
+          if (!PARAMS[k] || k === 'pushKey') continue;
+          if (paramRisk(PARAMS[k]) === 'safe' ? !_pSafe : !_pCore) continue;
+          out[k] = v;
+        }
+        const count = Object.keys(out).length;
+        pushOps(u, '参数导出', count + '键', '');
+        return send(res, 200, { ok: true, exportedAt: new Date().toISOString(), cfgRev: db.cfgRev || 0, groups: PARAM_GROUPS, params: out, count, note: '密钥类参数不导出' });
+      }
+
+      /* ㉜v322d 参数导入：接受 {values:{…}} 或导出文件原样 {params:{…}}；未知键 400 点名、越权键 403 点名、
+         非法值整批 400 零写入（与 POST 保存同一套 _paramsCheck 原子校验）；pushKey 出现即跳过（密钥不随文件流转）。 */
+      if (req.method === 'POST' && p === '/api/admin/params/import') {
+        const _pAdm = u.role === 'admin', _pSafe = _pAdm || canFeature(u, 'params_edit_safe'), _pCore = _pAdm || canFeature(u, 'params_edit_core');
+        if (!_pSafe && !_pCore) return send(res, 403, { ok: false, msg: '当前角色未开通「参数配置」权限，请联系管理员' });
+        const b = await readBody(req);
+        const _raw = (b.values && typeof b.values === 'object') ? b.values : (b.params && typeof b.params === 'object') ? b.params : null;
+        if (!_raw) return send(res, 400, { ok: false, msg: '需 values 或 params 对象' });
+        const inp = {}; for (const [k, v] of Object.entries(_raw)) { if (k === 'pushKey') continue; inp[k] = v; } /* 密钥不导入 */
+        const _noPerm = _paramsNoPerm(inp, _pSafe, _pCore);
+        if (_noPerm.length) return send(res, 403, { ok: false, msg: '无权修改核心参数：' + _noPerm.map((k) => PARAMS[k].name).join('、') + '（需「参数配置·核心」权限）' });
+        const _cg = cfgGuard(b); if (_cg) return send(res, 409, { ok: false, code: 'conflict', cfgRev: _cg.cur, msg: _cg.msg });
+        const { pending, bad } = _paramsCheck(inp);
+        if (bad.length) return send(res, 400, { ok: false, msg: '取值不合法：' + bad.join('，') }); /* 整批拒绝：db.params 一个键都不碰 */
+        if (!pending.length) return send(res, 200, { ok: true, msg: '无改动', cfgRev: db.cfgRev || 0 });
+        db.params = db.params || {}; for (const it of pending) db.params[it.k] = it.v;
+        const _cr = cfgBump(); save();
+        pushOps(u, '参数导入', pending.map((x) => x.k).join(' '), pending.map((x) => x.det).join(' '));
+        console.log(`[params] ${u.name} 导入 ${pending.map((x) => x.det).join(' / ')}`);
+        startRcsTimer();
+        return send(res, 200, { ok: true, msg: '已导入并即时生效：' + pending.map((x) => x.txt).join('，'), cfgRev: _cr });
+      }
+
+      /* ㉜v322d 参数变更历史：从 ops 缓存（文件权威+逐条镜像）过滤参数类动作，倒序分页；
+         输出经控制字符清洗（同 /api/admin/ops 口径）；历史遗留的密钥明文 det 一律打码（新记录本就脱敏）。 */
+      if (req.method === 'GET' && p === '/api/admin/params/history') {
+        const _pAdm = u.role === 'admin', _pSafe = _pAdm || canFeature(u, 'params_edit_safe'), _pCore = _pAdm || canFeature(u, 'params_edit_core');
+        if (!_pSafe && !_pCore) return send(res, 403, { ok: false, msg: '当前角色未开通「参数配置」权限，请联系管理员' });
+        const _P_ACTS = ['参数配置', '参数重置', '参数导入', '参数导出'];
+        const lim = Math.min(1000, Math.max(1, parseInt(url.searchParams.get('limit') || '200') || 200));
+        const by = String(url.searchParams.get('by') || '').trim();
+        let list = opsCachedAll().filter((x) => _P_ACTS.includes(String(x.act)));
+        if (by) list = list.filter((x) => String(x.by) === by);
+        list = list.sort((a, b) => (b.t || 0) - (a.t || 0));
+        const _dv = (s0) => String(s0 == null ? '' : s0).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
+        const _maskKey = (s) => String(s).replace(/推送中心密钥=[^\s]*/g, (m) => (/^推送中心密钥=(已设置|未设置|默认)/.test(m) ? m : '推送中心密钥=(历史明文已脱敏)'));
+        return send(res, 200, { ok: true, total: list.length, list: list.slice(0, lim).map((x) => Object.assign({}, x, { obj: _dv(x.obj), det: _maskKey(_dv(x.det)) })) });
       }
 
       const ae = requireAdmin(a);
