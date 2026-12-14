@@ -1748,12 +1748,12 @@ async function mesAccLogin() { // 服务器直登 MES；成功刷 _mesTk/_mesMod
   const cfg = db.mesAccConfig; if (!_mesAccOn()) return { ok: false, msg: '未配置专用账号' };
   const base = 'http://' + cfg.host + ':' + (cfg.port || '80');
   let r1 = null;
-  try { r1 = await (await fetch(base + '/platform/sign/getvalidatekey2?u=' + encodeURIComponent(cfg.account) + '&isweb=Y', { headers: { Accept: '*/*', Culture: 'zh-CN' }, signal: AbortSignal.timeout(15000) })).json(); } catch (_) {}
+  try { r1 = await (await fetch(base + '/platform/sign/getvalidatekey2?u=' + encodeURIComponent(cfg.account) + '&isweb=Y', { headers: { Accept: '*/*', Culture: 'zh-CN' }, signal: AbortSignal.timeout(P().mesTimeoutSec * 1000) })).json(); } catch (_) {} /* ㉜v322c 超时入表 */
   if (!r1 || r1.success !== true || !r1.data || !r1.data.PublicKey) return { ok: false, msg: '取公钥失败（账号或 MES 地址不通）' };
   let enc; try { enc = crypto.publicEncrypt({ key: _mesPubKey(r1.data.PublicKey), padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(cfg.pwd, 'utf8')).toString('base64'); } catch (e) { return { ok: false, msg: '密码RSA加密失败：' + String(e && e.message || e).slice(0, 70) }; }
   let r2, j2 = null;
   try {
-    r2 = await fetch(base + '/platform/sign/signin2', { method: 'POST', headers: { 'Content-Type': 'application/json;charset=utf-8', Accept: '*/*', Culture: 'zh-CN', EnterpriseId: '*', 'X-TZ-Offset': '-480', Origin: base, Referer: base + '/h5/login.html', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }, body: JSON.stringify([cfg.account, enc, r1.data.KeyToken]), signal: AbortSignal.timeout(15000) });
+    r2 = await fetch(base + '/platform/sign/signin2', { method: 'POST', headers: { 'Content-Type': 'application/json;charset=utf-8', Accept: '*/*', Culture: 'zh-CN', EnterpriseId: '*', 'X-TZ-Offset': '-480', Origin: base, Referer: base + '/h5/login.html', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36' }, body: JSON.stringify([cfg.account, enc, r1.data.KeyToken]), signal: AbortSignal.timeout(P().mesTimeoutSec * 1000) }); /* ㉜v322c 超时入表 */
     j2 = await r2.json().catch(() => null);
   } catch (e) { return { ok: false, msg: '登录请求失败：' + String(e && e.message || e).slice(0, 80) }; }
   if (!j2 || j2.success !== true) return { ok: false, msg: 'MES 拒绝登录：' + JSON.stringify((j2 && j2.message) || ('HTTP ' + (r2 ? r2.status : '?'))).slice(0, 110) };
@@ -1783,7 +1783,7 @@ async function _mesCall(c, path, query, method, body) {
   const qs = new URLSearchParams(Object.entries(query || {}).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)])).toString();
   const url = 'http://' + c.host + ':' + (c.port || '80') + path + (qs ? '?' + qs : '');
   try {
-    const r = await fetch(url, { method: method || 'GET', headers: { Token: c.token, ModuleId: c.moduleId || 'CE7F61BD526C424996CF6CE00211B86A', OrgId: c.orgId || '', EnterpriseId: '*', Culture: 'zh-CN', 'X-TZ-Offset': '-480', Accept: '*/*', 'Content-Type': 'application/json; charset=utf-8' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(15000) });
+    const r = await fetch(url, { method: method || 'GET', headers: { Token: c.token, ModuleId: c.moduleId || 'CE7F61BD526C424996CF6CE00211B86A', OrgId: c.orgId || '', EnterpriseId: '*', Culture: 'zh-CN', 'X-TZ-Offset': '-480', Accept: '*/*', 'Content-Type': 'application/json; charset=utf-8' }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(P().mesTimeoutSec * 1000) }); /* ㉜v322c 超时入表 */
     const j = await r.json().catch(() => null);
     if (r.status === 401 || r.status === 403 || (j && j.success === false && /登录|token|会话|超时|非法客户端/i.test(JSON.stringify(j.message || '')))) return { ok: false, code: 'mes_auth', msg: 'MES 凭证已失效（被其他登录挤下线或会话超时）' };
     if (!j || j.success !== true) return { ok: false, msg: 'MES 返回异常：' + JSON.stringify((j && j.message) || {}).slice(0, 160) };
@@ -2107,7 +2107,7 @@ function nb01StaleSweep() {
       if (!locRecv(x.l)) continue;
       const c = String(x.c || '').toUpperCase(); if (!c) continue;
       if (!(Number(x.t) || 0) || Number(x.t) > cut) continue;
-      if (alerted[c] && nowMs - alerted[c] < 7 * 86400e3) continue;
+      if (alerted[c] && nowMs - alerted[c] < (Number(P().alertDedupDays) || 7) * 86400e3) continue; /* ㉜v322c 去重窗入表 */
       alerted[c] = nowMs; n++;
     }
     if (n) {
@@ -2158,9 +2158,9 @@ function lostCallSweep() {
       if (qCodes.has(c)) continue;
       const epArr = taskEp[String(x.l).toUpperCase()] || [];
       if (epArr.some((e) => e >= xt - 60000)) continue;
-      if (now - (Number(alertAt[c]) || 0) < 7 * 86400000) continue; // 7天去重（数据病也走同一窗口，避免每轮重复计数）
+      if (now - (Number(alertAt[c]) || 0) < (Number(P().alertDedupDays) || 7) * 86400000) continue; // ㉜v322c 去重窗入表（数据病也走同一窗口，避免每轮重复计数）
       const ev = (stScan[c] || []).find((s0) => s0.st && Math.abs(s0.t - xt) < 6 * 3600000);
-      if (!ev) { const last = (stScan[c] || []).find((s0) => !s0.st && Math.abs(s0.t - xt) < 6 * 3600000); if (last && !alertAt[c]) { dataSick.push(c + '@' + x.l); alertAt[c] = now - 6 * 86400000; } continue; } // st 缺失数据病：不叫丢单，单列计数
+      if (!ev) { const last = (stScan[c] || []).find((s0) => !s0.st && Math.abs(s0.t - xt) < 6 * 3600000); if (last && !alertAt[c]) { dataSick.push(c + '@' + x.l); alertAt[c] = now - Math.max(0, (Number(P().alertDedupDays) || 7) - 1) * 86400000; } continue; } // st 缺失数据病：不叫丢单，单列计数
       hits.push({ c, l: String(x.l || '').toUpperCase(), st: ev.st, by: String(x.by || ''), t: xt });
     }
     if (dataSick.length) {
@@ -2218,7 +2218,7 @@ function coarseFlowAlert(snap) {
     }
     if (!hits.length) return;
     const seen = (db.coarseAlert = db.coarseAlert || {});
-    const fresh = hits.filter((h) => { const k = h.c + '|' + h.g; if (Date.now() - (Number(seen[k]) || 0) < 7 * 86400000) return false; seen[k] = Date.now(); return true; });
+    const fresh = hits.filter((h) => { const k = h.c + '|' + h.g; if (Date.now() - (Number(seen[k]) || 0) < (Number(P().alertDedupDays) || 7) * 86400000) return false; /* ㉜v322c 去重窗入表 */ seen[k] = Date.now(); return true; });
     if (!fresh.length) return;
     const lst = fresh.slice(0, 6).map((h) => h.c + '→' + h.g + '（滞留 ' + h.age + ' 分钟）').join('、');
     try { pushOps(null, '粗码未上账', fresh.slice(0, 10).map((h) => h.c).join('/'), fresh.length + ' 框货位仅填区排粗码且持续未上账（判龄 ' + ageMin + ' 分钟），请到「位置登记」按实物补完整格位：' + lst); } catch (_) { }
@@ -2289,7 +2289,7 @@ function fullFlowAlert() {
     if (_quietN) console.log(`[full-alert] 降噪静默 ${_quietN} 框（推送中且三闸健康，宽限窗内复查）`);
     if (!noisy.length) return;
     const seen = (db.fullAlert = db.fullAlert || {});
-    const fresh = noisy.filter((h) => { if (nowMs - (Number(seen[h.c]) || 0) < 7 * 864e5) return false; seen[h.c] = nowMs; return true; });
+    const fresh = noisy.filter((h) => { if (nowMs - (Number(seen[h.c]) || 0) < (Number(P().alertDedupDays) || 7) * 864e5) return false; seen[h.c] = nowMs; return true; });
     if (!fresh.length) { save(); return; } // 老问题不重复吵，去重标记仍落盘（仅真实告警才走到这里）
     const lst = fresh.slice(0, 6).map((h) => h.c + '@' + h.g + '（滞留 ' + Math.round((nowMs - h.t) / 60000) + ' 分钟' + (h.op ? '·' + h.op : '') + '）').join('、');
     let _diagTxt = ''; // ㉖v199d 附设备诊断（搭车体检包直给根因：世代/心跳/积压原因，不再靠截图猜）
@@ -2375,7 +2375,7 @@ function diagDeadSweep() {
     const seen = (db.diagDeadAlert = db.diagDeadAlert || {});
     const hits = [];
     for (const op of Object.keys(who)) {
-      if (nowMs - (Number(seen[op]) || 0) < 7 * 864e5) continue; // 同人 7 天吵一次
+      if (nowMs - (Number(seen[op]) || 0) < (Number(P().alertDedupDays) || 7) * 864e5) continue; // 同人去重窗内吵一次（㉜v322c 入表）
       const h = who[op], why = diagWhyFor(op, nowMs);
       if (/账本推送中/.test(why)) continue; // 刚扫没几分钟且正在推=正常防抖窗口
       seen[op] = nowMs; hits.push([op, h, why]);
@@ -2454,7 +2454,7 @@ function dupFlowAlert(snap) {
     }
     if (!hits.length) return;
     const seen = (db.dupFlowAlert = db.dupFlowAlert || {});
-    const fresh = hits.filter((h) => { if (Date.now() - (Number(seen[h.c]) || 0) < 7 * 86400000) return false; seen[h.c] = Date.now(); return true; });
+    const fresh = hits.filter((h) => { if (Date.now() - (Number(seen[h.c]) || 0) < (Number(P().alertDedupDays) || 7) * 86400000) return false; seen[h.c] = Date.now(); return true; });
     if (!fresh.length) return;
     const clashHits = fresh.filter((h) => h.clash);
     const lst = fresh.slice(0, 8).map((h) => h.c + '×' + h.n + (h.clash ? '（' + h.where + '）' : '')).join('、');
@@ -2545,7 +2545,7 @@ function invariantSweep() {
     const up = (s) => String(s || '').trim().toUpperCase();
     const isCell = (l) => /^NB0[234]-[A-H]-\d{1,2}-(\d{1,2}|[1-4]F)$/.test(up(l)); // 只认完整格位，台站/粗码不参与
     const seen = (db.invariantAlert = db.invariantAlert || {});
-    const isFresh = (key) => { if (Date.now() - (Number(seen[key]) || 0) < 7 * 86400000) return false; seen[key] = Date.now(); return true; };
+    const isFresh = (key) => { if (Date.now() - (Number(seen[key]) || 0) < (Number(P().alertDedupDays) || 7) * 86400000) return false; seen[key] = Date.now(); return true; }; /* ㉜v322c 去重窗入表，测试桩缺键兜底7天 */
 
     // ===== 不变量②：一个格位只该有一个托 =====
     // 整托多码共用一格是合法常态（现网 43 处），必须按【托号】判：只有同一格里出现 ≥2 个
@@ -3159,7 +3159,7 @@ const stnBook = {}; // 站台时间窗预约 {stn:{until,by}}
 let _outRecAt = 0; // ㉖v72 出库负向对账节流戳
 function releaseStnBook(code) { const c = String(code || '').toUpperCase(); if (!c) return; for (const [k, v] of Object.entries(stnBook)) { if (String(v.by || '').toUpperCase() === c) delete stnBook[k]; } } // ㉖v72 队列项取消/失败→立即作废其站台预约：车不来了不该继续锁台
 function stnHoldUntil(stn, nowMs) { const s2 = (db.rcsStations || {})[stn]; if (s2 && (s2.state === '有货' || s2.state === '占用中')) return Infinity; const b = stnBook[stn]; return b && b.until > nowMs ? b.until : 0; }
-function stnEtaMs(fromLoc, stn) { let trav = 90; try { const dd = NetMap.dist(fromLoc, stn); if (dd > 0) trav = dd / 0.8; } catch (_) {} const hs = (db.rcsHoldStat || {})[stn]; const holdSec = hs && hs.n ? (hs.sum / hs.n) * 60 * P().stnWinPct / 100 : 120 * P().stnWinPct / 100; return Math.round((trav + 60 + holdSec) * 1000); }
+function stnEtaMs(fromLoc, stn) { const _p = P(); let trav = _p.stnFallbackSec; try { const dd = NetMap.dist(fromLoc, stn); if (dd > 0) trav = dd / _p.agvSpeedMs; } catch (_) {} const hs = (db.rcsHoldStat || {})[stn]; const holdSec = hs && hs.n ? (hs.sum / hs.n) * 60 * _p.stnWinPct / 100 : _p.stnClearSec * _p.stnWinPct / 100; return Math.round((trav + _p.stnBufferSec + holdSec) * 1000); } /* ㉜v322c 兜底90s/车速0.8/清台120s/缓冲60s入表，默认=原硬编码 */
 function labelStatus(codeRaw) {
   const code = String(codeRaw || '').trim().toUpperCase(); if (!code) return null;
   const inLedger = (db.ledger || []).filter((x) => String(x.c || '').toUpperCase() === code);
@@ -3457,7 +3457,7 @@ const PARAMS = {
   freezeOn:       { grp: '领料闸门', name: '逾期签收冻结', unit: '开关', min: 0, max: 1, d: 1, tip: '㉖v264 1=启用（默认）：本人有"备齐到站(readyAt)起算超「逾期签收时限」仍未签收"的单，或「迟签回溯窗口」内签收太慢的单 → 再次下单被冻结拦止（懒触发：拦的那一刻才起算并通知）。到期自动解除，无需签收才解；急料单不豁免（囤而不领=不急）。㉖v277 0=关闭：不再判冻，且已在冻结中的人下次下单即时解除放行（旧版关了仍被拦到罚时走完），解除写审计留痕' },
   freezeOverMin:  { grp: '领料闸门', name: '逾期签收时限', unit: '分钟', min: 30, max: 1440, d: 120, tip: '㉖v264 备齐到站(readyAt)起算多少分钟未签收算逾期（默认120=2小时）。该值同时决定「逾期签收」统计与概览下钻口径' },
   freezeLateH:    { grp: '领料闸门', name: '迟签回溯窗口', unit: '小时', min: 0, max: 72, d: 24, tip: '㉖v277 回溯多久以内「已签收但签收太慢」的单也计入冻结（默认24小时）：签收时长=备齐到站→本人签收，超「逾期签收时限」即算迟签。堵"先把超期单集中签掉、马上下新单"绕过闸门（11-25 陈明、11-26 蒋波/张金飞/金先发实锤）。0=关闭回溯，只罚手里仍未签收的超期单（v264 旧语义）；调小=只追究最近的迟签，调大=追溯更久。改动立即生效，不影响已在冻结中的罚时' },
-  freezeMin:      { grp: '领料闸门', name: '冻结基数(每单递增)', unit: '分钟', min: 10, max: 720, d: 120, tip: '㉖v264 罚时公式=基数×(1+逾期张数)，默认基数120分即"冻结时长=2小时+2小时×逾期张数"（用户 11-25 定案：每单都要自己的罚时，第1次冻满各单罚时，之后整体冷却、冷却后仍逾期继续逐单罚，该拦就拦）。1张逾期=4小时、2张=6小时…封顶24小时；解冻后 60 分钟冷却内到期的不重复起算' },
+  freezeMin:      { grp: '领料闸门', name: '冻结基数(每单递增)', unit: '分钟', min: 10, max: 720, d: 120, tip: '㉖v264 罚时公式=基数×(1+逾期张数)，默认基数120分即"冻结时长=2小时+2小时×逾期张数"（用户 11-25 定案：每单都要自己的罚时，第1次冻满各单罚时，之后整体冷却、冷却后仍逾期继续逐单罚，该拦就拦）。1张逾期=4小时、2张=6小时…封顶见「冻结罚时封顶」(默认24小时)；解冻后「冻结解除冷却」(默认60分钟)内到期的不重复起算' },
   throttleN:      { grp: '领料闸门', name: '连开限流张数', unit: '张', min: 0, max: 20, d: 3, tip: '㉖v264 「连开限流窗口」内活跃单（非取消/非拒）累计达 N-1 张时，下一张拦（默认3=窗口内第3张拦，可确认直通）。急料豁免；0=关闭' },
   throttleWinMin: { grp: '领料闸门', name: '连开限流窗口', unit: '分钟', min: 1, max: 60, d: 5, tip: '㉖v264 连开限流滑动窗口分钟数（默认5）。解除时刻=窗口内最早一张单+窗口时长；确属批量补料弹层确认后带 confirmThrottle 直通' },
   // ㉖v108 领料时段管控（用户需求：自定义领料时间+开关，时段外下单拦截并提示系统维护中）
@@ -3479,6 +3479,17 @@ const PARAMS = {
   pushOn:         { grp: '消息推送', name: '消息推送中心开关', unit: '开关', min: 0, max: 1, d: 0, tip: '㉖v291 启用局域网独立消息推送中心（push_server.js，部署见 deploy/push-server/README）。1=通知产生时同步转发推送中心，网页/PDA 消息中心走 SSE 秒级推送；0=关（两端回退既有轮询，行为同旧版）。开关即时生效无需重启；推送中心不可达时自动静默降级轮询，不影响业务' },
   pushUrl:        { grp: '消息推送', str: 1, name: '推送中心地址', unit: '文本', min: 0, max: 0, d: '', tip: '㉖v291 推送中心完整基址，如 http://10.96.7.200:8100（局域网内运行 push_server.js 的机器）。留空=即开关打开也不转发。下发给网页/PDA 供其连接 SSE' },
   pushKey:        { grp: '消息推送', str: 1, name: '推送中心密钥', unit: '文本', min: 0, max: 0, d: '', tip: '㉖v291 与推送中心 PUSH_KEY 环境变量一致时转发/订阅才鉴权通过；推送中心未设 KEY 则留空。随 pushCfg 下发给已登录端（SSE 订阅需带），仅登录态可见' },
+  // ㉜v322c 魔法数字入表（原硬编码常量收编为可配参数，默认值=原值，行为零变化）
+  freezeCapH:     { grp: '领料闸门', name: '冻结罚时封顶', unit: '小时', min: 1, max: 168, d: 24, tip: '㉜v322c 冻结罚时封顶（原硬编码24小时）：罚时=基数×(1+逾期张数)算出后不超过本值。调小=罚得轻，调大=重罚囤单；与「冻结基数」联动，改动立即生效，不影响已在冻结中的罚时' },
+  freezeCoolMin:  { grp: '领料闸门', name: '冻结解除冷却', unit: '分钟', min: 0, max: 240, d: 60, tip: '㉜v322c 冻结解除冷却（原硬编码60分钟）：解冻后本时长内到期的迟签单不重复起算罚时（只对纯迟签追罚生效；手里有未签收超期单=进行时违规，不受冷却豁免）。0=关闭冷却' },
+  estopEscMin:    { grp: '告警阈值', name: '急停升级时限', unit: '分钟', min: 1, max: 120, d: 10, tip: '㉜v322c 急停告警升级时限（原硬编码10分钟）：急停类车辆告警无人认领超此时长，升级点名管理员协调处理' },
+  estopEscMaxMin: { grp: '告警阈值', name: '急停红牌时限', unit: '分钟', min: 5, max: 240, d: 30, tip: '㉜v322c 急停告警红牌时限（原硬编码30分钟）：升级后仍未处理超此时长，发红牌点名仓管+管理员现场核查。应大于「急停升级时限」，否则升级与红牌同轮触发' },
+  alertDedupDays: { grp: '告警阈值', name: '告警去重窗口', unit: '天', min: 1, max: 30, d: 7, tip: '㉜v322c 巡检告警去重窗口（原硬编码7天）：来料滞留/入库丢单/粗码未上账/格位未上账/设备推送异常/重复流水/库存自检等常驻巡检，同一对象窗口内只吵一次。调小=提醒更频繁，调大=更安静；数据病复查按窗口-1天自动跟进' },
+  agvSpeedMs:     { grp: '调度策略', name: 'AGV估算车速', unit: '米每秒', min: 0.1, max: 3, d: 0.8, tip: '㉜v322c AGV估算车速（原硬编码0.8米/秒）：站台ETA=路网距离÷车速+缓冲+占台折算，仅用于调度预估不控实车。调大=预估更乐观（预约窗更短），调小=更保守' },
+  stnBufferSec:   { grp: '调度策略', name: '站台ETA缓冲', unit: '秒', min: 0, max: 600, d: 60, tip: '㉜v322c 站台ETA固定缓冲（原硬编码60秒）：每次ETA估算附加的取放/转弯余量' },
+  stnFallbackSec: { grp: '调度策略', name: '站台ETA兜底行程', unit: '秒', min: 10, max: 600, d: 90, tip: '㉜v322c 站台ETA兜底行程（原硬编码90秒）：路网距离不可得时按此秒数估算行程' },
+  stnClearSec:    { grp: '调度策略', name: '站台清台兜底', unit: '秒', min: 10, max: 900, d: 120, tip: '㉜v322c 站台清台兜底时长（原硬编码120秒）：该站无历史占台统计时按此秒数×占台系数折算等待；有统计时用实测均值，不受本值影响' },
+  mesTimeoutSec:  { grp: '调度节奏', name: 'MES接口超时', unit: '秒', min: 3, max: 120, d: 15, tip: '㉜v322c MES接口超时（原硬编码15秒）：专用账号登录与查询的单请求超时。网络慢可调大；超时即判失败走既有重试/降级，不影响本地业务' },
   outWhKeys:      { grp: '统计口径', str: 1, name: '出库去向关键词', unit: '文本', min: 0, max: 0, d: '线边仓,成品仓', tip: '㉖v100 判定"真出库"的 MES 仓名关键词（多个用逗号分隔）。直调单去向含任一关键词=出库；全不含=移仓（如冷冲件仓/热压单件仓/代发仓）——移仓单照常可查可审计，但不计今日出库/工作量出库/周转分/呆滞判定、不盖标签"已出库"防复用戳，报表标注"移仓"。㉖v108 默认补入成品仓（用户口径：线边仓与成品仓均为真实出库）。留空=全部按出库算（回退旧口径）' },
 };
 function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { const v = (db.params || {})[k]; if (d.str) { o[k] = (typeof v === 'string') ? v : d.d; } else { o[k] = (typeof v === 'number' && Number.isFinite(v)) ? v : d.d; } } return o; }
@@ -3608,8 +3619,8 @@ function freezeOf(userId) {
   // 手里有未签收超期单=进行时违规、改正机会还在，冷却不得豁免（v264 设计本意"该拦就拦"，
   // 旧版冷却连它一起挡=测试开关后 60 分钟内囤单者畅通下单的漏洞）
   const _hasHold = out.over.some((o) => !o.late);
-  if (!_hasHold && lastUntil > nowMs - 60 * 60000) { out.cooling = true; return out; }
-  const dur = Math.min(24 * 3600e3, P0.freezeMin * 60000 * (1 + out.over.length));
+  if (!_hasHold && lastUntil > nowMs - P0.freezeCoolMin * 60000) { out.cooling = true; return out; } /* ㉜v322c 冷却入表，默认=原硬编码60分钟 */
+  const dur = Math.min(P0.freezeCapH * 3600e3, P0.freezeMin * 60000 * (1 + out.over.length)); /* ㉜v322c 封顶入表，默认=原硬编码24小时 */
   db.reqFreeze = db.reqFreeze || {};
   db.reqFreeze[userId] = { until: nowMs + dur, lastUntil: nowMs + dur, at: nowMs, reason: out.over.some((o) => o.late) ? 'late' : 'overdue', overs: out.over.map((o) => o.no).slice(0, 10) };
   // ㉖v279 迟签单打罚戳（只打本轮被追的迟签单；未签收的不打——解冻后仍不签会继续罚，那是改正机会还在）；顺手修剪超96h的旧戳（>最大窗口72h，戳必覆盖其窗口生命）
@@ -12932,8 +12943,8 @@ async function carAlarmWatch(tk, nowMs) {
       console.log('[car-alarm] ' + msg);
     } else if (j.severe && !j.ackBy) { // G2 急停类未认领升级
       const mins = (nowMs - j.since) / 60000;
-      if (!j.esc && mins >= 10) { j.esc = 1; const m2 = `⏫ ${name} 急停告警10分钟无人认领，请管理员协调处理`; db.users.filter((x) => x.role === 'admin' && x.enabled).forEach((x) => notify(x.id, 'car_alarm', m2, '')); if (db.carAlarms) db.carAlarms.push({ at: nowMs, id, name, kind: 'escalate', msg: m2 }); pushEvent('升级', name, m2, nowMs); console.log('[car-alarm-esc] ' + m2); }
-      else if (j.esc === 1 && mins >= 30) { j.esc = 2; const m3 = `🔴 ${name} 急停告警30分钟仍未处理，请现场核查！`; db.users.filter((x) => (x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'car_alarm', m3, '')); if (db.carAlarms) db.carAlarms.push({ at: nowMs, id, name, kind: 'redflag', msg: m3 }); pushEvent('红牌', name, m3, nowMs); console.log('[car-alarm-red] ' + m3); }
+      if (!j.esc && mins >= P().estopEscMin) { j.esc = 1; const m2 = `⏫ ${name} 急停告警${P().estopEscMin}分钟无人认领，请管理员协调处理`; /* ㉜v322c 升级时限入表，默认10分钟文案不变 */ db.users.filter((x) => x.role === 'admin' && x.enabled).forEach((x) => notify(x.id, 'car_alarm', m2, '')); if (db.carAlarms) db.carAlarms.push({ at: nowMs, id, name, kind: 'escalate', msg: m2 }); pushEvent('升级', name, m2, nowMs); console.log('[car-alarm-esc] ' + m2); }
+      else if (j.esc === 1 && mins >= P().estopEscMaxMin) { j.esc = 2; const m3 = `🔴 ${name} 急停告警${P().estopEscMaxMin}分钟仍未处理，请现场核查！`; /* ㉜v322c 红牌时限入表，默认30分钟文案不变 */ db.users.filter((x) => (x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'car_alarm', m3, '')); if (db.carAlarms) db.carAlarms.push({ at: nowMs, id, name, kind: 'redflag', msg: m3 }); pushEvent('红牌', name, m3, nowMs); console.log('[car-alarm-red] ' + m3); }
     }
   }
 }
