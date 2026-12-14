@@ -10888,7 +10888,12 @@ return send(res, 200, {
         if (b.allow !== undefined || b.deny !== undefined) {
           const _na = {}, _nd = {}, _bad = [];
           for (const [fld, dst] of [['allow', _na], ['deny', _nd]]) { const src = b[fld]; if (src === undefined) continue; if (!src || typeof src !== 'object' || Array.isArray(src)) { _bad.push(fld + ' 须为对象'); continue; } for (const [k, v] of Object.entries(src)) { if (!FEAT_KEYS.includes(k)) _bad.push('未知键 ' + k); else if (v === true) dst[k] = true; else if (v !== false) _bad.push(k + ' 值须为布尔'); } }
-          const _conf = Object.keys(_na).filter((k) => _nd[k] === true);
+          /* ㉛v321 P5 冲突判定按【合并后终态】：本次未传的字段沿用存量覆盖（整包替换语义只作用于传来的字段）。
+             旧版只查本次请求内 _na∩_nd，跨请求"已有 allow 再单传 deny"漏判 → 同键双true靠判定顺序兜底，
+             留痕/回显自相矛盾（test_perm_v321 D3 抓出）。文案逐字保留。 */
+          const _fa = b.allow !== undefined ? _na : (t.allow || {});
+          const _fd = b.deny !== undefined ? _nd : (t.deny || {});
+          const _conf = Object.keys(_fa).filter((k) => _fa[k] === true && _fd[k] === true);
           if (_conf.length) _bad.push('同键不得同时额外开/关：' + _conf.slice(0, 5).join('、'));
           if (_bad.length) return send(res, 400, { ok: false, msg: '权限例外非法：' + _bad.slice(0, 8).join('；') });
           if (b.allow !== undefined) { if (Object.keys(_na).length) t.allow = _na; else delete t.allow; }
