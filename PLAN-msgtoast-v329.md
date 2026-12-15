@@ -51,4 +51,42 @@
 - 推送中心 ring 残留旧通知无需处理：网页新鲜度闸已保证补漏不弹窗。
 
 ## 提交
-- 独立 commit，不推送（用户未要求）。
+- 独立 commit，不推送（用户未要求）。v329 已提交=141e74d（其下 014faf6=v328）。
+
+## v329b 追加：测试通知外溢源头保险丝（用户拍板「加上」）
+- 根因补全：测试实例虽 DATA_DIR 隔离，但 notify→pushHubForward 读真实参数 pushUrl，
+  假通知（LL208TEST0001/测试物料员=test_concurrency_v208.js L42 虚构夹具）进了共享
+  推送中心 ring，重连补漏反复弹。线上账号表实查无「测试物料员」账号/单据/通知（均0）。
+- 已落：server.js pushHubForward 函数体首行加
+  `if (process.env.SELFTEST_NO_LIVE === '1') return; /* ㉞v329b ... */`
+  （在 `if (!P().pushOn) return;` 之前；同 L12546 禁建WMAS任务保险丝族）。
+- 待办：
+  1. test_pushlamp_v298.js buildCtx 的 ctx 注入 `process: { env: {} }`
+     （锚行 `P: () => ({ pushOn, pushUrl, pushKey }),` 之后）——沙箱无 process 会
+     ReferenceError 打断 T3/T6 既有断言。
+  2. T8 断言行后加 T9：buildCtx 后 `ctx.process.env.SELFTEST_NO_LIVE='1'` →
+     __fwd 零请求。
+  3. M8 断言行后加 M9：SRC.includes("if (process.env.SELFTEST_NO_LIVE === '1') return; /* ㉞v329b")。
+  4. node --check server.js/test_pushlamp_v298.js → 串行门禁四套：
+     pushlamp_v298 / params_v322 / shortage_loop_v178 / urgent_v199e 全绿。
+  5. 独立 commit（server.js+test_pushlamp_v298.js+本PLAN），不推送。
+- 红线不变：8099=PID23576 勿动；不重启 HSWmasServer 除非用户明说；用户已说「不要推送了」。
+- 门禁命令：cwd=D:/work_app/scan_station/server，
+  export PATH="$PATH:/c/Users/周小亚/AppData/Local/Qianwen/User Data/qwen-agent/resources/runtimes/python/3.14.6"，
+  node selftest_ci_runner.js --only=完整文件名（串行）。
+- 逐字锚（test_pushlamp_v298.js，改前先 Read 对应行段）：
+  - buildCtx 注入锚行：`    P: () => ({ pushOn, pushUrl, pushKey }),`
+    其后插一行：`    process: { env: {} }, /* ㉞v329b 沙箱注入空env：保险丝读process.env，缺注入ReferenceError打断T3/T6 */`
+  - T8 锚行：`  C('T8 关开关 forward 零请求', calls.length === 0);`
+    其后插 T9：calls.length=0; ctx=buildCtx(1,'http://h:8100','',makeHttp(()=>{}));
+    ctx.process.env.SELFTEST_NO_LIVE='1'; ctx.__fwd({type:'x',text:'y'});
+    C('T9 测试保险丝 forward 零请求', calls.length===0);
+  - M8 锚行：`  C('M8 失效消息置灰删除线+详情禁跳转', HTML.includes("n.reqAlive===false?'opacity:.5'") && HTML.includes('notifRoute(n,true)&&n.reqAlive!==false') && HTML.includes('⚠️单据已失效'));`
+    其后插 M9：C('M9 测试保险丝源码锚（v329b）', SRC.includes("if (process.env.SELFTEST_NO_LIVE === '1') return; /* ㉞v329b"));
+- server.js 已落保险丝逐字：
+  `    if (process.env.SELFTEST_NO_LIVE === '1') return; /* ㉞v329b 测试保险丝（同12546禁建WMAS任务族）：隔离测试的假通知（LL208TEST0001/测试物料员）不得进共享推送中心——ring残留后被网页重连补漏反复弹实锤 */`
+  位置：pushHubForward 函数体首行（`if (!P().pushOn) return;` 之前）。
+- v329 已交付内容回顾（141e74d）：toast 全文换行+T(m,g,fn)点击回调+msgDetailText；
+  _pushConnAt 新鲜度闸补漏不弹窗；esSSE 去截断；openReqById 存在性校验；
+  reqAlive 双接口+置灰删除线+详情禁跳转；v178/v199e killAndWait 收尾。
+- 用户最新指令：「加上」（保险丝）；此前「不要推送了」→只本地 commit。

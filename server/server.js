@@ -3892,6 +3892,7 @@ function pushHubProbe() {
 }
 function pushHubForward(msg) {
   try {
+    if (process.env.SELFTEST_NO_LIVE === '1') return; /* ㉞v329b 测试保险丝（同12546禁建WMAS任务族）：隔离测试的假通知（LL208TEST0001/测试物料员）不得进共享推送中心——ring残留后被网页重连补漏反复弹实锤 */
     if (!P().pushOn) return;
     const base = String(P().pushUrl || '').replace(/\/+$/, '');
     if (!base) return;

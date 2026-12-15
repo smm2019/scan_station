@@ -48,6 +48,7 @@ function makeRes(code, payload) {
 function buildCtx(pushOn, pushUrl, pushKey, http) {
   const ctx = {
     P: () => ({ pushOn, pushUrl, pushKey }),
+    process: { env: {} }, /* ㉞v329b 沙箱注入空env：转发段新增测试保险丝读 process.env，缺注入会 ReferenceError 打断 T3/T6 */
     http,
     logErr: () => {},
     Buffer, console, Date, JSON, String, Number, Promise, encodeURIComponent, setTimeout, clearTimeout
@@ -109,6 +110,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   ctx.__fwd({ type: 'x' });
   C('T8 关开关 forward 零请求', calls.length === 0);
 
+  // T9 ㉞v329b 测试保险丝：SELFTEST_NO_LIVE=1 时即便开关开+地址在，forward 也零请求（假通知不得进共享推送中心）
+  calls.length = 0;
+  ctx = buildCtx(1, 'http://h:8100', '', makeHttp(() => {}));
+  ctx.process.env.SELFTEST_NO_LIVE = '1';
+  ctx.__fwd({ type: 'req_new', text: 'LL208TEST0001 测试物料员' });
+  await sleep(10);
+  C('T9 测试保险丝 forward 零请求', calls.length === 0);
+
   // ── 源码锚点（防回退，不执行）──
   C('A1 sysstatus 组装 pushSt 默认体', SRC.includes('let pushSt = { cfg: false, on: false, ok: false, url: \'\', err: \'\', lastSec: -1, clients: -1 };'));
   C('A2 sysstatus 响应带 push 字段', SRC.includes('push: pushSt }'));
@@ -137,6 +146,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   C('M6 孤儿单据明确提示不开空抽屉', HTML.includes('关联单据已不存在（可能已取消/删除/清理），消息仅作历史留痕'));
   C('M7 服务端通知存活标记双接口', SRC.includes('reqAlive: _rids.has(n.reqId)') && SRC.includes('reqAlive: _rids2.has(n.reqId)'));
   C('M8 失效消息置灰删除线+详情禁跳转', HTML.includes("n.reqAlive===false?'opacity:.5'") && HTML.includes('notifRoute(n,true)&&n.reqAlive!==false') && HTML.includes('⚠️单据已失效'));
+  C('M9 测试保险丝源码锚（v329b）', SRC.includes("if (process.env.SELFTEST_NO_LIVE === '1') return; /* ㉞v329b"));
 
   console.log(`\n[v298 pushlamp] ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
