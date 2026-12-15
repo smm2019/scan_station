@@ -10333,13 +10333,15 @@ return send(res, 200, {
         // 消息中心历史（只读，不改read标志；返回本人最近 limit 条，默认30）
         if (req.method === 'GET' && p === '/api/notifications/history') {
           const limit = Math.min(100, Math.max(1, parseInt(url.searchParams.get('limit') || '30') || 30));
-          const mine = db.notifications.filter(n => n.to === u.id).slice(-limit).reverse();
+          const _rids = new Set((db.requisitions || []).map(r => r.id)); /* ㉞v329 单据存活标记：孤儿通知网页置灰+禁跳转，只增字段不改存储 */
+          const mine = db.notifications.filter(n => n.to === u.id).slice(-limit).reverse().map(n => n.reqId ? Object.assign({}, n, { reqAlive: _rids.has(n.reqId) }) : n);
           return send(res, 200, { ok: true, notifications: mine });
         }
 
         // ㉖⑯ 网页铃铛：未读计数+未读列表（只读，绝不标已读，避免轮询误清）
         if (req.method === 'GET' && p === '/api/notifications/unread') {
-          const un = db.notifications.filter(n => n.to === u.id && !n.read).slice(-50).reverse();
+          const _rids2 = new Set((db.requisitions || []).map(r => r.id)); /* ㉞v329 同history口径 */
+          const un = db.notifications.filter(n => n.to === u.id && !n.read).slice(-50).reverse().map(n => n.reqId ? Object.assign({}, n, { reqAlive: _rids2.has(n.reqId) }) : n);
           const total = db.notifications.filter(n => n.to === u.id && !n.read).length;
           return send(res, 200, { ok: true, unread: total, notifications: un });
         }

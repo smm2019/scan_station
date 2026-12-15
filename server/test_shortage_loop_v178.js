@@ -54,6 +54,9 @@ const usedLoc = new Set((db0.ledger || []).map((x) => U(x.l)));
 const CT = (db0.containerTypes && db0.containerTypes[0] && db0.containerTypes[0].db) || "托盘";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* ㉞v329 整树终止+等真退（v327/v328 同族）：process.execPath 可能是 agent_host.exe 包装进程，
+   裸 kill 只杀外壳→真实 node 孤儿占固定口 8462，下轮新实例「端口已被占用」立即退出→连环假失败。 */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const C = (n, c, i) => { total++; if (!c) fail++; console.log(`${c ? "✅" : "❌"} ${n}${i !== undefined ? "  [" + i + "]" : ""}`); };
 const post = async (p2, tk, body) => { const r = await fetch(BASE + p2, { method: "POST", headers: { "Content-Type": "application/json", ...(tk ? { Authorization: "Bearer " + tk } : {}) }, body: JSON.stringify(body || {}) }); return { status: r.status, json: await r.json().catch(() => ({})) }; };
@@ -62,7 +65,7 @@ const getj = async (p2, tk) => (await fetch(BASE + p2, { headers: tk ? { Authori
 (async () => {
   const srv = cp.spawn(process.execPath, [path.join(__dirname, "server.js")], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DATA_DIR: TDIR }, stdio: ["ignore", "pipe", "pipe"] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + "/api/health")).ok; } catch (_) {} }
-  if (!up) { console.log("❌ 实例未就绪，终止"); srv.kill(); process.exit(1); }
+  if (!up) { console.log("❌ 实例未就绪，终止"); await killAndWait(srv); process.exit(1); }
   let srvOut = "";
   srv.stdout.on("data", (d) => { srvOut += d; });
   srv.stderr.on("data", (d) => { srvOut += d; });
@@ -151,7 +154,7 @@ const getj = async (p2, tk) => (await fetch(BASE + p2, { headers: tk ? { Authori
     total++; fail++; console.log("❌ 异常：" + e.message);
     console.log("   服务日志尾部：\n" + String(srvOut).split("\n").slice(-14).join("\n"));
   } finally {
-    srv.kill(); await sleep(400);
+    await killAndWait(srv);
     try { fs.rmSync(TDIR, { recursive: true, force: true }); } catch (_) {}
   }
   console.log("\n结果: " + (total - fail) + " 通过 / " + fail + " 失败  （隔离副本，生产库零写入）");

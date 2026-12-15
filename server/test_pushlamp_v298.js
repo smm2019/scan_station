@@ -128,6 +128,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     C('A8 console.html 内联脚本全量语法闸', !bad, bad);
   }
 
+  // ── v329 网页消息显示治理锚点（12-14 截图实锤：绿色急料弹窗截断28字+孤儿测试单反复弹）──
+  C('M1 推送弹窗全文不截断', !HTML.includes("String(m.text).slice(0,28)") && !HTML.includes("(d.text||'').slice(0,28)"));
+  C('M2 补漏旧消息不弹窗（新鲜度闸在位）', HTML.includes('_pushConnAt-3000') && HTML.includes('m.text&&_fresh)T('));
+  C('M3 onopen记录连接时刻', HTML.includes('_pushES.onopen=()=>{_pushConnAt=Date.now();'));
+  C('M4 toast换行样式+点击回调', HTML.includes('white-space:pre-wrap;word-break:break-word;text-align:left;line-height:1.55') && HTML.includes("T=(m,g,fn)=>"));
+  C('M5 全文弹窗函数在位', HTML.includes('function msgDetailText(n)'));
+  C('M6 孤儿单据明确提示不开空抽屉', HTML.includes('关联单据已不存在（可能已取消/删除/清理），消息仅作历史留痕'));
+  C('M7 服务端通知存活标记双接口', SRC.includes('reqAlive: _rids.has(n.reqId)') && SRC.includes('reqAlive: _rids2.has(n.reqId)'));
+  C('M8 失效消息置灰删除线+详情禁跳转', HTML.includes("n.reqAlive===false?'opacity:.5'") && HTML.includes('notifRoute(n,true)&&n.reqAlive!==false') && HTML.includes('⚠️单据已失效'));
+
   console.log(`\n[v298 pushlamp] ${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log('FATAL ' + (e && e.stack || e)); process.exit(1); });

@@ -119,7 +119,7 @@ a{color:var(--pri)}
 .nfchip{flex:0 0 auto;padding:6px 11px;font-size:11.5px;border-radius:15px;border:1px solid var(--line);background:var(--bg);color:var(--ink);white-space:nowrap;cursor:pointer;min-height:32px}
 .nfchip:active{background:var(--pri);color:#fff}
 .nfchip.risk{border-color:var(--warn);color:var(--warn);font-weight:600}
-.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#26323e;color:#fff;padding:9px 18px;border-radius:8px;z-index:20;max-width:90vw}
+.toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#26323e;color:#fff;padding:9px 18px;border-radius:8px;z-index:20;max-width:min(92vw,600px);white-space:pre-wrap;word-break:break-word;text-align:left;line-height:1.55} /* ㉞v329 长消息换行全文显示（旧单行nowrap被裁） */
 @media(max-width:640px){.grid{grid-template-columns:repeat(2,1fr)}main{padding:8px 8px 66px}header b{font-size:14px}
  header{flex-wrap:wrap;gap:6px;padding:8px 10px}header button{padding:4px 8px;font-size:12px}#who{display:none} /* ㉖ 驾驶舱窄屏：用户名隐藏防挤压换行 */
  .row{gap:6px}.pill{padding:4px 9px;font-size:12px}
@@ -148,7 +148,7 @@ a{color:var(--pri)}
 <div id="dwmask" onclick="closeDrawer()" style="position:fixed;inset:0;background:rgba(8,12,20,.4);z-index:13;opacity:0;pointer-events:none;transition:.25s"></div>
 <div id="drawer" style="position:fixed;top:0;right:0;height:100%;width:min(720px,96vw);background:var(--card);border-left:1px solid var(--line);box-shadow:-8px 0 30px rgba(0,0,0,.18);z-index:14;transform:translateX(100%);transition:.28s ease;display:flex;flex-direction:column"><div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)"><b id="dw_t" style="flex:1;font-size:17px"></b><button class="pill q" id="dw_fs" style="padding:3px 10px" title="全屏 / 还原" onclick="dwFull()">⛶</button><button class="pill q" style="padding:3px 10px" onclick="closeDrawer()">✕</button></div><div id="dw_b" style="flex:1;overflow:auto;padding:16px 22px;font-size:13.5px"></div></div>
 <script>
-const $=s=>document.querySelector(s),T=(m,g)=>{const e=document.createElement('div');e.className='toast';if(g)e.style.background='var(--ok)';e.textContent=m;document.body.appendChild(e);setTimeout(()=>e.remove(),3200)};
+const $=s=>document.querySelector(s),T=(m,g,fn)=>{const e=document.createElement('div');e.className='toast';if(g)e.style.background='var(--ok)';e.textContent=m;if(fn){e.style.cursor='pointer';e.title='点击查看全文';e.onclick=()=>{try{fn()}catch(_){}e.remove()}}document.body.appendChild(e);setTimeout(()=>e.remove(),fn?6500:3200)}; /* ㉞v329 第三参=点击回调（通知全文），无回调行为与旧版逐字一致 */
 let TK=localStorage.getItem('ck_tok')||'',U=JSON.parse(localStorage.getItem('ck_u')||'null'),TAB='dash',TM={},PF={},URS=30; // ㉖ URS=指挥舱页面自动刷新秒数（参数配置 uiRefreshSec，登录/心跳下发）
 const hasFeat=(k)=>!!(U&&(U.features||{})[k]); // ㉖v321 统一权限判定：登录/心跳下发的已是合并后有效权限（角色矩阵+用户例外），前端只读这一处
 const pageOk=(k)=>{if(k==='dash'||k==='me')return true;if(!TABS.some(t=>t[0]===k))return false;const f=(U&&U.features)||{};return ('page.'+k in f)?f['page.'+k]===true:true}; // ㉖v321 页面键缺失=旧服务未升级，放行避免导航空白；㉞v328 概览=基线页恒可见（矩阵关不掉，兜底页自拦误报实锤）；未知页签一律拦（旧缓存怪键不再放行渲染undefined）
@@ -833,7 +833,7 @@ async function notifPoll(){try{const j=await api('/api/notifications/unread');co
 // ===== ㉖v291 消息推送中心（SSE）接入：推送开=秒级收消息；关/连不上=自动回退既有轮询 =====
 // 消息与 App 系统通知同源（scan_station db.notifications 原样转发），三端一致；
 // 推送中心带环形缓冲，重连按 since 补漏，晚开不丢消息。
-let _pushES=null,_pushSeq=0,_pushOn=false;
+let _pushES=null,_pushSeq=0,_pushOn=false,_pushConnAt=0; /* ㉞v329 _pushConnAt=本次连接建立时刻：补漏旧消息不弹窗 */
 function pushHubStart(){
  try{if(_pushES){_pushES.close();_pushES=null}}catch(_){}
  const cfg=window._pushCfg||(function(){try{return JSON.parse(localStorage.getItem('ck_push')||'null')}catch(_){return null}})();
@@ -854,18 +854,21 @@ function pushHubStart(){
      if(m.to&&m.to!=='all'&&m.to!==U.id)return; // 只收发给本人或全员的
      notifPoll(); // 刷未读角标（权威计数仍以 scan_station 为准）
      if(window._msgOpen)openMsgs(); // 抽屉开着=实时补一条
-     if(!document.hidden&&m.text)T('🔔 '+String(m.text).slice(0,28),1);
+     const _fresh=(Number(new Date(m.time||0))||0)>=_pushConnAt-3000; /* ㉞v329 重连补漏=旧消息：只刷角标/抽屉不弹窗（LL208TEST0001孤儿通知反复弹实锤） */
+     if(!document.hidden&&m.text&&_fresh)T('🔔 '+String(m.text),1,()=>msgDetailText(m));
    }
  }catch(_){}};
  _pushES.onerror=()=>{ // 连不上/断了：回退轮询（45s），EventSource 5 秒后自动重连并按 since 补漏
    if(!_pushOn)return;
    try{if(!window._pushPollFb){window._pushPollFb=setInterval(notifPoll,45000);notifPoll()}}catch(_){}
  };
- _pushES.onopen=()=>{try{if(window._pushPollFb){clearInterval(window._pushPollFb);window._pushPollFb=null}}catch(_){}};
+ _pushES.onopen=()=>{_pushConnAt=Date.now();try{if(window._pushPollFb){clearInterval(window._pushPollFb);window._pushPollFb=null}}catch(_){}};
 }
 // ㉖v291 推送配置 60 秒同步：管理员在参数面板切开关后，两端无需重新登录即生效（on→连SSE/停轮询；off→关SSE/回轮询）
 function pushCfgSync(){if(!TK)return;api('/api/me').then((j)=>{const a=JSON.stringify(j.pushCfg||null),b=JSON.stringify(window._pushCfg||null);if(a!==b){window._pushCfg=j.pushCfg||null;try{localStorage.setItem('ck_push',a)}catch(_){}pushHubStart()}}).catch(()=>{})}
-function openReqById(id){(async()=>{try{if(!(window._reqs||[]).some(x=>x.id==id)){const j=await api('/api/requisitions');window._reqs=j.reqs||[]}reqDrawer(id)}catch(_){T('单据加载失败')}})()}
+function openReqById(id){(async()=>{try{if(!(window._reqs||[]).some(x=>x.id==id)){const j=await api('/api/requisitions');window._reqs=j.reqs||[]}
+ if(!(window._reqs||[]).some(x=>x.id==id)){T('⚠️ 关联单据已不存在（可能已取消/删除/清理），消息仅作历史留痕');return} /* ㉞v329 孤儿通知不再开空抽屉 */
+ reqDrawer(id)}catch(_){T('单据加载失败')}})()}
 function notifRoute(n,dry){const id=n.reqId||'',ty=n.type||'';const J=(f)=>{if(!dry)f()}; // ㉖v232 dry=只探测有无落点(返回true/false)不执行跳转、不关抽屉，供详情按钮显隐
  if(id){J(()=>{closeDrawer();go('reqs');openReqById(id)});return true}
  if(ty=='inspect'){J(()=>{closeDrawer();go('insp')});return true}
@@ -881,9 +884,16 @@ function notifRoute(n,dry){const id=n.reqId||'',ty=n.type||'';const J=(f)=>{if(!
 //   底部"前往处理"按类型跳对应功能（复用 notifRoute 路由表）；点开即单条已读（消红点，非全部已读）
 async function msgDetail(i){const n=(window._msgs||[])[i];if(!n)return;
  if(!n.read){try{await api('/api/notifications/read',{method:'POST',body:{id:n.id}});n.read=true;notifPoll()}catch(_){}}
- const canR=notifRoute(n,true);
+ const canR=notifRoute(n,true)&&n.reqAlive!==false; /* ㉞v329 单据已失效→不给前往处理（旧服务端无此字段=undefined不受影响） */
+ const _dead=n.reqAlive===false?'<br><span style="color:var(--warn)">⚠️ 关联单据已不存在（已取消/删除/清理），本条仅作历史留痕</span>':'';
  const _tt=n.time?new Date(n.time).toLocaleString('zh-CN',{hour12:false}):'';
- dlg(`<h3>🔔 消息详情</h3><div style="font-size:13.5px;line-height:1.75;white-space:pre-wrap;margin:8px 0 10px">${_esc(n.text||'')}</div><div style="font-size:11.5px;color:var(--sub);line-height:1.8">时间：${_esc(_tt)}${n.reqId?`<br>关联单据：<span class="mono">${_esc(n.reqId)}</span>`:''}${n.type?`<br>类型：${_esc(n.type)}`:''}</div><div class="row" style="margin-top:14px;justify-content:flex-end;gap:8px"><button class="pill q" onclick="$('#mask').classList.add('hide')">关闭</button>${canR?`<button class="pill" onclick="$('#mask').classList.add('hide');notifRoute(window._msgs[${i}],false)">前往处理 →</button>`:''}</div>`);
+ dlg(`<h3>🔔 消息详情</h3><div style="font-size:13.5px;line-height:1.75;white-space:pre-wrap;margin:8px 0 10px">${_esc(n.text||'')}</div><div style="font-size:11.5px;color:var(--sub);line-height:1.8">时间：${_esc(_tt)}${n.reqId?`<br>关联单据：<span class="mono">${_esc(n.reqId)}</span>`:''}${n.type?`<br>类型：${_esc(n.type)}`:''}${_dead}</div><div class="row" style="margin-top:14px;justify-content:flex-end;gap:8px"><button class="pill q" onclick="$('#mask').classList.add('hide')">关闭</button>${canR?`<button class="pill" onclick="$('#mask').classList.add('hide');notifRoute(window._msgs[${i}],false)">前往处理 →</button>`:''}</div>`);
+}
+function msgDetailText(n){ /* ㉞v329 SSE/推送弹窗点击→全文（消息中心行点击走msgDetail同口径） */
+ const _tt=n.time?new Date(n.time).toLocaleString('zh-CN',{hour12:false}):'';
+ const canR=notifRoute(n,true);
+ window._toastN=[n]; /* ㉞v329 路由按钮经临时数组取对象，杜绝属性转义隐患 */
+ dlg(`<h3>🔔 消息详情</h3><div style="font-size:13.5px;line-height:1.75;white-space:pre-wrap;margin:8px 0 10px">${_esc(n.text||'')}</div><div style="font-size:11.5px;color:var(--sub);line-height:1.8">时间：${_esc(_tt)}${n.reqId?`<br>关联单据：<span class="mono">${_esc(n.reqId)}</span>`:''}${n.type?`<br>类型：${_esc(n.type)}`:''}</div><div class="row" style="margin-top:14px;justify-content:flex-end;gap:8px"><button class="pill q" onclick="$('#mask').classList.add('hide')">关闭</button>${canR?`<button class="pill" onclick="$('#mask').classList.add('hide');notifRoute(window._toastN[0],false)">前往处理 →</button>`:''}</div>`);
 }
 async function openMsgs(){window._msgOpen=1;
  $('#dw_t').innerHTML='🔔 消息中心 <span id="msgun" style="font-size:12px;color:var(--sub)"></span>';
@@ -915,10 +925,10 @@ async function openMsgs(){window._msgOpen=1;
  NGRP.forEach(g=>{if(g[0]==='car'){const rest=carAll.filter(n=>!openList.includes(n));if(!rest.length)return;
    const gu=rest.filter(n=>!n.read).length;
    h+='<div style="margin:14px 0 6px;display:flex;align-items:center;gap:7px"><span style="font-size:16px">'+g[1]+'</span><b style="font-size:13.5px;color:'+g[4]+'">'+g[2]+'</b>'+(gu?'<span class="tag t-p" style="font-size:10.5px">'+gu+' 新</span>':'')+'</div>';
-   h+=rest.map((n)=>{const i=L.indexOf(n);return '<div style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin:4px 0;cursor:pointer;'+(n.read?'opacity:.6':'background:rgba(81,91,212,.09)')+'" onclick="msgDetail('+i+')"><div style="display:flex;align-items:center;gap:6px"><span style="flex:1;font-size:12.5px;'+(n.read?'':'font-weight:600')+'">'+_esc(n.text||'')+'</span><span style="font-size:10.5px;color:var(--sub);white-space:nowrap">'+new Date(n.time||Date.now()).toLocaleString('zh-CN',{hour12:false}).slice(5,16)+'</span></div></div>'}).join('');return}
+   h+=rest.map((n)=>{const i=L.indexOf(n);return '<div style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin:4px 0;cursor:pointer;'+(n.reqAlive===false?'opacity:.5':(n.read?'opacity:.6':'background:rgba(81,91,212,.09)'))+'" onclick="msgDetail('+i+')"><div style="display:flex;align-items:center;gap:6px"><span style="flex:1;font-size:12.5px;'+(n.read?'':'font-weight:600')+(n.reqAlive===false?';text-decoration:line-through':'')+'">'+_esc(n.text||'')+(n.reqAlive===false?' <span style="color:var(--warn);font-size:10.5px;text-decoration:none">⚠️单据已失效</span>':'')+'</span><span style="font-size:10.5px;color:var(--sub);white-space:nowrap">'+new Date(n.time||Date.now()).toLocaleString('zh-CN',{hour12:false}).slice(5,16)+'</span></div></div>'}).join('');return}
   const arr=byG[g[0]];if(!arr||!arr.length)return;const gu=arr.filter(n=>!n.read).length;
   h+='<div style="margin:14px 0 6px;display:flex;align-items:center;gap:7px"><span style="font-size:16px">'+g[1]+'</span><b style="font-size:13.5px;color:'+g[4]+'">'+g[2]+'</b>'+(gu?'<span class="tag t-p" style="font-size:10.5px">'+gu+' 新</span>':'')+'</div>';
-  h+=arr.map((n)=>{const i=L.indexOf(n);return '<div style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin:4px 0;cursor:pointer;'+(n.read?'opacity:.6':'background:rgba(81,91,212,.09)')+'" onclick="msgDetail('+i+')"><div style="display:flex;align-items:center;gap:6px"><span style="flex:1;font-size:12.5px;'+(n.read?'':'font-weight:600')+'">'+_esc(n.text||'')+'</span><span style="font-size:10.5px;color:var(--sub);white-space:nowrap">'+new Date(n.time||Date.now()).toLocaleString('zh-CN',{hour12:false}).slice(5,16)+'</span></div></div>'}).join('');});
+  h+=arr.map((n)=>{const i=L.indexOf(n);return '<div style="padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin:4px 0;cursor:pointer;'+(n.reqAlive===false?'opacity:.5':(n.read?'opacity:.6':'background:rgba(81,91,212,.09)'))+'" onclick="msgDetail('+i+')"><div style="display:flex;align-items:center;gap:6px"><span style="flex:1;font-size:12.5px;'+(n.read?'':'font-weight:600')+(n.reqAlive===false?';text-decoration:line-through':'')+'">'+_esc(n.text||'')+(n.reqAlive===false?' <span style="color:var(--warn);font-size:10.5px;text-decoration:none">⚠️单据已失效</span>':'')+'</span><span style="font-size:10.5px;color:var(--sub);white-space:nowrap">'+new Date(n.time||Date.now()).toLocaleString('zh-CN',{hour12:false}).slice(5,16)+'</span></div></div>'}).join('');});
  h+='<div class="row" style="margin-top:16px;gap:8px"><button class="pill g" style="flex:1" onclick="msgReadAll()">✓ 全部标记已读</button><button class="pill q" style="flex:1" onclick="closeDrawer()">关闭</button></div>';
  $('#dw_b').innerHTML=h}
 async function msgReadAll(){try{await api('/api/notifications/readall',{method:'POST'});notifPoll();openMsgs()}catch(_){T('操作失败')}}
@@ -2386,7 +2396,7 @@ function renderAgvNav(){const bar=$('#agvnav');if(!bar)return;
  sub.style.display=kids.length?'flex':'none';
  sub.innerHTML=kids.map((k)=>`<button class="pill${k===AGVTAB?'':' q'}" data-k="${k}">${AGVSUB[k]||k}</button>`).join('')}
 function agvNavBadge(){if(TAB==='agv')renderAgvNav()} // 红牌数变化时刷新角标（仅当前正看着指挥舱时）
-function esSSE(){if(SSE)return;try{SSE=new EventSource('/api/sse?token='+encodeURIComponent(TK));SSE.onmessage=e=>{try{_sseOk=Date.now();const d=JSON.parse(e.data);if(d.t==='snap'){LAMP=d;if(TAB==='dash'&&!document.hidden){const lb=$('#lamp');if(lb)lb.innerHTML=lampHtml();}if(AGVTAB==='map'&&!document.hidden)loadMap();}if(d.t==='notif'&&d.to==U.id&&!_pushOn){notifPoll();if(window._msgOpen)openMsgs();if(!document.hidden&&d.text)T('🔔 '+(d.text||'').slice(0,28),1)}}catch(_){}};}catch(_){}}
+function esSSE(){if(SSE)return;try{SSE=new EventSource('/api/sse?token='+encodeURIComponent(TK));SSE.onmessage=e=>{try{_sseOk=Date.now();const d=JSON.parse(e.data);if(d.t==='snap'){LAMP=d;if(TAB==='dash'&&!document.hidden){const lb=$('#lamp');if(lb)lb.innerHTML=lampHtml();}if(AGVTAB==='map'&&!document.hidden)loadMap();}if(d.t==='notif'&&d.to==U.id&&!_pushOn){notifPoll();if(window._msgOpen)openMsgs();if(!document.hidden&&d.text)T('🔔 '+String(d.text),1,()=>msgDetailText(d)) /* ㉞v329 全文不截断+点击看全文 */}}catch(_){}};}catch(_){}}
 let LAMP={},_sseOk=0,SYSST=null,_wmProbe=false;
 async function probeSys(){_wmProbe=true;try{SYSST=await api("/api/sysstatus")}catch(_){} _wmProbe=false;if(TAB=="dash"){const lb=document.getElementById("lamp");if(lb)lb.innerHTML=lampHtml()}}
 let FLASHCAR='',DIS={};try{const _d=JSON.parse(localStorage.getItem('hst_dis')||'{}');const _n=Date.now();for(const k in _d){if(_n-(Number(_d[k].at)||0)<10*60000)DIS[k]=_d[k]}}catch(_){} // ㉖v54 打勾静默持久化：刷新不再复现，10分钟自然失效

@@ -5,6 +5,9 @@
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 const cp = require('child_process');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* ㉞v329 整树终止+等真退（v327/v328 同族）：裸 kill 只杀 agent_host 外壳→真实 node 孤儿占口，
+   下轮随机撞口即「端口已被占用」假失败。 */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const C = (n, c, i) => { total++; if (!c) fail++; console.log(`${c ? '✅' : '❌'} ${n}${i !== undefined ? '  [' + i + ']' : ''}`); };
 
@@ -66,9 +69,7 @@ const C = (n, c, i) => { total++; if (!c) fail++; console.log(`${c ? '✅' : '�
   } catch (e) {
     total++; fail++; console.log('❌ 异常：' + e.message + '\n' + String(out).split('\n').slice(-8).join('\n'));
   } finally {
-    try { srv.kill(); } catch (_) {}
-    await sleep(400);
-    try { srv.kill('SIGKILL'); } catch (_) {}
+    await killAndWait(srv);
     try { fs.rmSync(TDIR, { recursive: true, force: true }); } catch (_) {}
   }
   console.log('\n结果: ' + (total - fail) + ' 通过 / ' + fail + ' 失败  （隔离副本，生产库零写入）');
