@@ -38,6 +38,9 @@ db0.groundSlots = Object.assign(db0.groundSlots || {}, { "NB03-H-31": 12, "NB03-
 fs.writeFileSync(path.join(TDIR, "db.json"), JSON.stringify(db0));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const chk = (n, g, w) => { total++; const okv = JSON.stringify(g) === JSON.stringify(w); if (!okv) fail++; console.log(`${okv ? "PASS" : "FAIL!"} [${n}] got=${JSON.stringify(g)} want=${JSON.stringify(w)}`); };
 const chkT = (n, c, info) => { total++; if (!c) fail++; console.log(`${c ? "PASS" : "FAIL!"} [${n}]${info !== undefined ? " " + JSON.stringify(info) : ""}`); };
@@ -56,7 +59,7 @@ const ledOf = async (tk, code) => ((await get("/api/ledger?c=" + code, tk)).json
 (async () => {
   const srv = cp.spawn(process.execPath, [path.join(__dirname, "server.js")], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: "127.0.0.1", DATA_DIR: TDIR }, stdio: ["ignore", "pipe", "pipe"] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + "/api/health")).ok; } catch (_) {} }
-  if (!up) { console.log("FAIL! 隔离实例未就绪"); srv.kill(); process.exit(1); }
+  if (!up) { console.log("FAIL! 隔离实例未就绪"); await killAndWait(srv); process.exit(1); }
   console.log("隔离实例就绪 (PORT " + PORT + ") —— 多PDA并发实测（每用例独立区排）");
   try {
     const A = (await post("/api/login", null, { username: "conc_a", password: "E2e#Conc!1" })).json.token;
@@ -195,7 +198,7 @@ const ledOf = async (tk, code) => ((await get("/api/ledger?c=" + code, tk)).json
   } catch (e) {
     total++; fail++; console.log("FAIL! 异常：" + e.message + "\n" + (e.stack || "").split("\n").slice(0, 3).join("\n"));
   } finally {
-    srv.kill(); await sleep(300);
+    await killAndWait(srv);
     try { fs.rmSync(TDIR, { recursive: true, force: true }); } catch (_) {}
   }
   console.log("\n结果: " + (total - fail) + " PASS / " + fail + " FAIL  （隔离副本，生产库零写入）");

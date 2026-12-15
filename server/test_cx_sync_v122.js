@@ -30,6 +30,9 @@ fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
 const T1 = 'CXBOX00001', T2 = 'CXBOX00002', T3 = 'CXBOX00003', T4 = 'CXBOX00004', T5 = 'CXBOX00005';
 const K1 = T1 + '|B261107|1000', K2 = T2 + '|B261107|2000', K3 = T3 + '|B261107|3000', K4 = T4 + '|B261107|4000', K5 = T5 + '|B261107|5000';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const chk = (n, g, w) => { total++; const ok = JSON.stringify(g) === JSON.stringify(w); if (!ok) fail++; console.log(`${ok ? 'PASS' : 'FAIL!'} [${n}] got=${JSON.stringify(g)} want=${JSON.stringify(w)}`); };
 const chkT = (n, c) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]`); };
@@ -40,7 +43,7 @@ const push = (tk, list) => post('/api/scanlog/sync', tk, { items: list.map((e) =
 (async () => {
   const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { const r = await fetch(BASE + '/api/health'); up = r.ok; } catch (_) {} }
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); process.exit(1); }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(srv); process.exit(1); }
   console.log('隔离实例已就绪 (PORT ' + PORT + ') —— v122 作废双向同步+格数覆盖证明');
   try {
     const wh = (await post('/api/login', null, { username: 'cx_wh', password: 'E2e#Cx!122' })).json.token;
@@ -114,7 +117,7 @@ const push = (tk, list) => post('/api/scanlog/sync', tk, { items: list.map((e) =
     };
     Object.entries(anchors).forEach(([k, v]) => chkT('C 锚点·' + k, v));
   } catch (e) { fail++; console.log('FAIL! 异常：', e && e.message); }
-  finally { srv.kill(); }
+  finally { await killAndWait(srv); }
   console.log(`\n===== v122 作废双向同步+格数覆盖实例证明：${total - fail}/${total} PASS =====`);
   fs.rmSync(TDIR, { recursive: true, force: true });
   process.exit(fail ? 1 : 0);

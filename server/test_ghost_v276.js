@@ -17,13 +17,16 @@ db0.params = Object.assign(db0.params || {}, { outConsumeLedger: 1 });
 db0.ghostPending = [];
 fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const chkT = (n, c, why) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]${c ? '' : ' ←' + (why || '')}`); };
 (async () => {
   const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
   for (let i = 0; i < 60; i++) { const rr = await fetch(BASE + '/api/requisitions/gate').catch(() => null); if (rr && rr.status !== 503) break; await sleep(1000); } // ㉖v295回归验证补：自愈窗内连登录也503（与v277等八套同款夹具缺陷，非产品回归）
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); fs.rmSync(TDIR, { recursive: true, force: true }); process.exit(1); }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(srv); fs.rmSync(TDIR, { recursive: true, force: true }); process.exit(1); }
   const post = async (p, tk, b) => (await (await fetch(BASE + p, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tk }, body: JSON.stringify(b) })).json().catch(() => ({})));
   const getj = async (p, tk) => (await (await fetch(BASE + p, { headers: { Authorization: 'Bearer ' + tk } })).json().catch(() => ({})));
   const readDb = () => JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8'));
@@ -55,5 +58,5 @@ const chkT = (n, c, why) => { total++; if (!c) fail++; console.log(`${c ? 'PASS'
     chkT('④PDA发料提交前强推在位', rq.includes('if (ledgerPushPending) { try { await ledgerPushNow(); } catch (_) {} }') && rq.includes('try { await scanPushNow(); } catch (_) {}'), '');
     console.log(`\n===== v276 幽灵延迟复核+发料强推取证：${total - fail}/${total} PASS =====`);
     process.exitCode = fail ? 1 : 0;
-  } catch (e) { console.log('FAIL! 异常', e && e.message); process.exitCode = 1; } finally { srv.kill(); fs.rmSync(TDIR, { recursive: true, force: true }); }
+  } catch (e) { console.log('FAIL! 异常', e && e.message); process.exitCode = 1; } finally { await killAndWait(srv); fs.rmSync(TDIR, { recursive: true, force: true }); }
 })();

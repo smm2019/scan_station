@@ -2406,6 +2406,9 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
     var gapDone = false, gapFail = false; // 快照加载态：失败=降级裸模板（shortFeedText 支持 noData 行）
     int pvSeq = 0; // 预览异步令牌（v283 自纠：局部变量必须先声明后引用，旧版闭包引用后声明的 _pvSeq 编译不过）
     void Function()? rebuild; // builder 挂载的重绘钩子（快照异步回来时用）
+    // ㉖v327 面板存活标志：关闭/销毁即置假并摘钩子——异步核算/预览回来时面板已不在，
+    // 旧钩子再调 setState 空崩溃（12-14 PDA-75948 两次实锤：关面板后快照才回来）
+    var sheetAlive = true;
     Future<void>? loadTask; // 快照核算在途任务（buildFeed 极速点击时 await 它，防未核算完写假数据）
     String descOf() => "生产急需，请安排采购/到货"; // 兜底描述（下方 shortDefDesc 读自定义后覆盖）
     var desc = descOf();
@@ -2434,25 +2437,39 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
       if (!gapDone) return; // 快照未就绪先等核算统一刷
       final mySeq = ++pvSeq;
       buildFeed(idx).then((t) {
-        if (pvSeq == mySeq) preview = t;
+        if (sheetAlive && pvSeq == mySeq) preview = t;
+      }).catchError((Object e) {
+        // ㉖v327 异步链必须有错误接收者：旧版裸 then 一旦文案核算抛错即逃逸「未捕获」
+        try {
+          LocalLog.err('缺料分享预览', e, StackTrace.current);
+        } catch (_) {}
       });
     }
     // 开面板即并发核算：①全厂缺口快照 ②末次领用并入（shortGapLoad 内部已带） ③自定义描述
     loadTask = () async {
-      desc = await shortDefDesc(descOf());
-      final gaps = await shortGapLoad(miss.map((m) => m["pn"].toString()).toList());
-      if (gaps == null) {
-        gapFail = true;
-      } else {
-        for (var i = 0; i < miss.length; i++) {
-          final g = gaps[miss[i]["pn"].toString().toUpperCase()];
-          if (g != null) gapByIdx[i] = g;
+      try {
+        desc = await shortDefDesc(descOf());
+        final gaps = await shortGapLoad(miss.map((m) => m["pn"].toString()).toList());
+        if (gaps == null) {
+          gapFail = true;
+        } else {
+          for (var i = 0; i < miss.length; i++) {
+            final g = gaps[miss[i]["pn"].toString().toUpperCase()];
+            if (g != null) gapByIdx[i] = g;
+          }
         }
+      } catch (e) {
+        // ㉖v327 核算抛错=如实降级裸模板（noData 行），绝不抛未捕获、也不让预览永卡"正在核算"
+        gapFail = true;
+        try {
+          LocalLog.err('缺料分享核算', e, StackTrace.current);
+        } catch (_) {}
       }
       gapDone = true;
-      rebuild?.call(); // 快照就绪→刷面板
+      if (sheetAlive) rebuild?.call(); // 快照就绪→刷面板（面板已关则不刷）
       refreshPreview();
     }();
+    loadTask.catchError((Object _) {}); // ㉖v327 在途任务兜底接收者（内部已全捕获，双保险防逃逸）
 
     void rootToast(String m, Color bg) {
       final c = _globalNavigatorKey.currentContext;
@@ -2468,7 +2485,10 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
         shape: const RoundedRectangleBorder(
             borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
         builder: (sc) => StatefulBuilder(builder: (c2, setS) {
-          rebuild = () => setS(() {}); // 挂重绘钩子：快照异步核算完成后刷预览
+          rebuild = () {
+            // ㉖v327 双守卫：面板存活+元素在架才 setState（旧版裸 setS 在销毁后空崩溃）
+            if (sheetAlive && c2.mounted) setS(() {});
+          }; // 挂重绘钩子：快照异步核算完成后刷预览
           if (gapDone && preview == "正在核算全厂缺口…") refreshPreview();
           return SafeArea(
               child: ConstrainedBox(
@@ -2662,7 +2682,11 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                           const TextStyle(fontSize: 13.5))),
                             ]),
                       ])))));
-        }));
+        })).whenComplete(() {
+      // ㉖v327 面板关闭（含下滑 dismiss/返回键）即摘钩子：迟到异步不再触 setState
+      sheetAlive = false;
+      rebuild = null;
+    });
   }
 
   /// 第3档 开「默认沿用上次指定」且上次的人仍有效时自动带上（网络与本地偏好都就绪才决断）

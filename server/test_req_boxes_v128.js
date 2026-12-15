@@ -36,6 +36,9 @@ db0.ledger = [
 db0.itemDict = { PNV128A: { nm: '甲件', src: '夹具', at: now }, PNV128B: { nm: '乙件', src: '夹具', at: now } }; // D 不在字典
 fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const chk = (n, g, w) => { total++; const ok = JSON.stringify(g) === JSON.stringify(w); if (!ok) fail++; console.log(`${ok ? 'PASS' : 'FAIL!'} [${n}] got=${String(JSON.stringify(g)).slice(0, 200)} want=${String(JSON.stringify(w)).slice(0, 200)}`); };
 const chkT = (n, c) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]`); };
@@ -43,7 +46,7 @@ const chkT = (n, c) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'F
   const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
   for (let i = 0; i < 60; i++) { const rr = await fetch(BASE + '/api/requisitions/gate').catch(() => null); if (rr && rr.status !== 503) break; await sleep(1000); } // ㉖v291修CI：自愈窗内连登录也503，不等窗后续全空跑（v134 CRASH同源）
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); process.exit(1); }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(srv); process.exit(1); }
   console.log('隔离实例已就绪 (PORT ' + PORT + ') —— v128 网页建单框数口径证明');
   try {
     const wh = (await (await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'v8_wh', password: 'E2e#V8!128' }) })).json()).token;
@@ -73,7 +76,7 @@ const chkT = (n, c) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'F
   chkT('V5 勾选框不吃最小高度（防变形）', h.includes('.dlg .row input[type=checkbox]{min-height:auto;width:auto}'));
   chkT('V6 键盘弹出提交按钮滚动可见', h.includes("id=\"nreqbtn\"") && h.includes('nrowFocus'));
   chkT('V7 数字输入 inputmode=numeric（iOS 数字键盘）', h.includes('inputmode="numeric"'));
-  srv.kill('SIGKILL'); fs.rmSync(TDIR, { recursive: true, force: true });
+  await killAndWait(srv); fs.rmSync(TDIR, { recursive: true, force: true });
   console.log(`\n===== v128 网页建单框数口径+iPhone适配实例证明 ${total - fail}/${total} PASS =====`);
   process.exit(fail ? 1 : 0);
 })();

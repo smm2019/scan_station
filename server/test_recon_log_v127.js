@@ -16,6 +16,9 @@ let fail = 0, total = 0;
 const chk = (n, g, w) => { total++; const ok = JSON.stringify(g) === JSON.stringify(w); if (!ok) fail++; console.log(`${ok ? 'PASS' : 'FAIL!'} [${n}] got=${String(JSON.stringify(g)).slice(0, 240)} want=${String(JSON.stringify(w)).slice(0, 240)}`); };
 const chkT = (n, c) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 async function post(p2, tk, body) { const r = await fetch(BASE + p2, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(tk ? { Authorization: 'Bearer ' + tk } : {}) }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }
 // 建一张备料中单：一箱已扫（供 transfer 前置 got>0），recon 框也塞进 issued（对账框已在 issued 里，只是不重复调拨）
 function mkOrder(db, oid, no, pn, issuedCodes, qty) {
@@ -39,7 +42,7 @@ function mkOrder(db, oid, no, pn, issuedCodes, qty) {
   fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
   const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); process.exit(1); }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(srv); process.exit(1); }
   console.log('隔离实例已就绪 (PORT ' + PORT + ') —— v127 对账入账留痕分级证明');
   const errLines = []; srv.stderr.on('data', (x) => { const s = String(x); if (!/EADDRINUSE|deprecated/i.test(s)) errLines.push(s.trim()); });
   const histOf = (oid) => { const db = JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8')); const r = db.requisitions.find((x) => x.id === oid); return ((r && r.history) || []).map((h) => h.text); };
@@ -85,7 +88,7 @@ function mkOrder(db, oid, no, pn, issuedCodes, qty) {
   const uncaught = errLines.filter((s) => /uncaught|referenceerror|typeerror|syntaxerror/i.test(s));
   chkT('F 服务日志无未捕获异常', uncaught.length === 0);
   if (uncaught.length) console.log(uncaught.join('\n'));
-  srv.kill('SIGKILL'); fs.rmSync(TDIR, { recursive: true, force: true });
+  await killAndWait(srv); fs.rmSync(TDIR, { recursive: true, force: true });
   console.log(`\n===== v127 对账入账留痕分级实例证明 ${total - fail}/${total} PASS =====`);
   process.exit(fail ? 1 : 0);
 })();

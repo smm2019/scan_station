@@ -19,12 +19,15 @@ let fail = 0, total = 0;
 const chk = (n, g, w) => { total++; const ok = JSON.stringify(g) === JSON.stringify(w); if (!ok) fail++; console.log(`${ok ? 'PASS' : 'FAIL!'} [${n}] got=${JSON.stringify(g)} want=${JSON.stringify(w)}`); };
 const chkT = (n, c) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 async function post(p2, tk, body) { const r = await fetch(BASE + p2, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(tk ? { Authorization: 'Bearer ' + tk } : {}) }, body: JSON.stringify(body) }); return { status: r.status, json: await r.json().catch(() => ({})) }; }
 async function get(p2, tk) { const r = await fetch(BASE + p2, { headers: tk ? { Authorization: 'Bearer ' + tk } : {} }); return { status: r.status, json: await r.json().catch(() => ({})) }; }
 (async () => {
   const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { const r = await fetch(BASE + '/api/health'); up = r.ok; } catch (_) {} }
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); process.exit(1); }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(srv); process.exit(1); }
   console.log('隔离实例已就绪 (PORT ' + PORT + ') —— v120b 来料区关闭闸全链路证明');
   try {
     const wh = (await post('/api/login', null, { username: 'roff_w', password: 'E2e#Rf!120b' })).json.token;
@@ -87,7 +90,7 @@ async function get(p2, tk) { const r = await fetch(BASE + p2, { headers: tk ? { 
     const ck4 = (await get('/api/label/check?c=' + CODE, wh)).json;
     chk('R4b 在库 NB04 筐转入判据正常回显', [ck4.blockIn, ck4.recvLoc], [false, slot1]);
   } catch (e) { fail++; console.log('FAIL! 异常：', e && e.message); }
-  finally { srv.kill(); }
+  finally { await killAndWait(srv); }
 
   // ===== R5 PDA 侧修复锚点（源码逐字校验，防漂移；PDA 逻辑本机不可运行，以契约+锚点双证）=====
   const mMain = fs.readFileSync(path.join(__dirname, '..', 'lib', 'main.dart'), 'utf8');

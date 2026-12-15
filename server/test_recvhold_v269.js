@@ -29,13 +29,16 @@ db0.requisitions = (db0.requisitions || []).filter((r) => !String(r.no).startsWi
 db0.requisitions.push(mk('q_v269a', 'LLV269A', PA), mk('q_v269b', 'LLV269B', PB), mk('q_v269c', 'LLV269C', PC));
 fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const chkT = (n, c, why) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]${c ? '' : ' ←' + (why || '')}`); };
 const ws = (s) => String(s).replace(/\s+/g, ' '); // 格式化免疫（v259b 教训）
 (async () => {
   const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); fs.rmSync(TDIR, { recursive: true, force: true }); process.exit(1); }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(srv); fs.rmSync(TDIR, { recursive: true, force: true }); process.exit(1); }
   try {
     const tk = (await (await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'v269_m', password: 'E2e#R9!m' }) })).json()).token;
     const sgOf = async (id) => { const j = await (await fetch(BASE + '/api/requisitions/' + id, { headers: { Authorization: 'Bearer ' + tk } })).json(); return (((j.req || {}).items || [])[0] || {}).suggest || {}; };
@@ -60,5 +63,5 @@ const ws = (s) => String(s).replace(/\s+/g, ' '); // 格式化免疫（v259b 教
     chkT('★⑤d 兜底态文案不矛盾（建议是楼下框时不说"暂无可发框"）', rq.includes('二楼暂无此料，上面建议的就是一楼这几框') && rq.includes("boxes.any((x) => (x[\"l\"]?.toString().startsWith('NB04-') ?? false))"), '');
     console.log(`\n===== v269 领料侧一楼可见性取证：${total - fail}/${total} PASS =====`);
     process.exitCode = fail ? 1 : 0;
-  } catch (e) { console.log('FAIL! 异常', e && e.message); process.exitCode = 1; } finally { srv.kill(); fs.rmSync(TDIR, { recursive: true, force: true }); }
+  } catch (e) { console.log('FAIL! 异常', e && e.message); process.exitCode = 1; } finally { await killAndWait(srv); fs.rmSync(TDIR, { recursive: true, force: true }); }
 })();

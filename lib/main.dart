@@ -1518,6 +1518,19 @@ Future<BaselineParseResult> importBaselineFile(
 
 // ===================== 程序入口 =====================
 void main() async {
+  // ㉖v327 根 zone 兜底：platformDispatcher.onError 接线之前的初始化段（Isar/语音预热等）
+  // 一旦抛异步错误旧版无人接收直接崩；zone 兜底先写本地日志再交 Flutter 默认处理，不吞异常
+  await runZonedGuarded(() async {
+    await _boot();
+  }, (e, s) {
+    try {
+      LocalLog.err('未捕获zone', e, s);
+    } catch (_) {}
+    WidgetsBinding.instance.platformDispatcher.onError?.call(e, s);
+  });
+}
+
+Future<void> _boot() async {
   WidgetsFlutterBinding.ensureInitialized();
   // 错误显形：release下build抛异常不再灰屏，而是红字显示原因，便于现场定位
   ErrorWidget.builder = (FlutterErrorDetails d) => Container(
@@ -1555,7 +1568,15 @@ void main() async {
     LocalLog.err('Flutter', d.exception, d.stack);
   };
   WidgetsBinding.instance.platformDispatcher.onError = (e, s) {
-    LocalLog.err('未捕获', e, s);
+    // ㉖v327 音频底层可恢复错误（MediaPlayer -38 等）单独归类留痕：现场可查但不混进通用「未捕获」刷屏；
+    // 调用点守卫+播放串行队列已从源头消掉绝大多数，此处只兜插件内部事件流的漏网
+    final es = '$e';
+    LocalLog.err(
+        (es.contains('AndroidAudioError') || es.contains('MEDIA_ERROR'))
+            ? '音频'
+            : '未捕获',
+        e,
+        s);
     return true;
   };
   try {

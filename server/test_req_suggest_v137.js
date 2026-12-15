@@ -52,6 +52,9 @@ db0.requisitions = (db0.requisitions || []).concat([
 ]);
 fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db0));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* v327 收尾整树终止（同 test_sched_l0_v142 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+   真实 node 孤儿占固定端口+持继承管道 → runner 等 close 永不来 → TIMEOUT */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 let fail = 0, total = 0;
 const chk = (n, g, w) => { total++; const ok = JSON.stringify(g) === JSON.stringify(w); if (!ok) fail++; console.log(`${ok ? 'PASS' : 'FAIL!'} [${n}] got=${String(JSON.stringify(g)).slice(0, 150)} want=${String(JSON.stringify(w)).slice(0, 150)}`); };
 const chkT = (n, c, why) => { total++; if (!c) fail++; console.log(`${c ? 'PASS' : 'FAIL!'} [${n}]${c ? '' : ' ←' + (why || '')}`); };
@@ -59,7 +62,7 @@ const chkT = (n, c, why) => { total++; if (!c) fail++; console.log(`${c ? 'PASS'
   const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
   const log = []; srv.stdout.on('data', (b) => log.push(String(b))); srv.stderr.on('data', (b) => log.push(String(b)));
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
-  if (!up) { console.log('FAIL! 服务未就绪'); srv.kill(); process.exit(1); }
+  if (!up) { console.log('FAIL! 服务未就绪'); await killAndWait(srv); process.exit(1); }
   console.log('隔离实例已就绪 (PORT ' + PORT + ') —— v137 领料三件套证明');
   try {
     const tk = (await (await fetch(BASE + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'v137_mt', password: 'E2e#V37!mt' }) })).json()).token;
@@ -96,7 +99,7 @@ const chkT = (n, c, why) => { total++; if (!c) fail++; console.log(`${c ? 'PASS'
       const tk2 = (await (await fetch('http://127.0.0.1:8403/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'v137_mt', password: 'E2e#V37!mt' }) })).json()).token;
       const j2 = (await (await fetch('http://127.0.0.1:8403/api/requisitions/suggest', { headers: { Authorization: 'Bearer ' + tk2 } })).json());
       chkT('S1 关开关 on=0 且清单空', j2.on === 0 && (j2.list || []).length === 0, JSON.stringify(j2).slice(0, 80));
-      srv2.kill('SIGKILL'); fs.rmSync(T2, { recursive: true, force: true });
+      await killAndWait(srv2); fs.rmSync(T2, { recursive: true, force: true });
     }
     // P组 PDA 锚点
     const dart = fs.readFileSync(path.join(__dirname, '..', 'lib', 'requisition_page.dart'), 'utf8');
@@ -110,7 +113,7 @@ const chkT = (n, c, why) => { total++; if (!c) fail++; console.log(`${c ? 'PASS'
   } catch (e) { console.log(e.stack); chkT('X 异常 ' + e.message, false); }
   const uncaught = log.join('').split('\n').filter((s) => /uncaught|referenceerror|typeerror|syntaxerror/i.test(s));
   chkT('Z 服务日志无未捕获异常', uncaught.length === 0, uncaught.join('\n').slice(0, 200));
-  srv.kill('SIGKILL'); fs.rmSync(TDIR, { recursive: true, force: true });
+  await killAndWait(srv); fs.rmSync(TDIR, { recursive: true, force: true });
   console.log(`\n===== v137 领料三件套实例证明 ${total - fail}/${total} PASS =====`);
   process.exit(fail ? 1 : 0);
 })();

@@ -1,5 +1,21 @@
 part of 'main.dart';
 
+// ㉖v327 播放操作串行队列：同一播放器的 stop/setReleaseMode/play 原生侧不许重入——
+// 两路播报交错（扫码连发/通知叠扫码）时后一条命令打在非法态上报 MEDIA_ERROR(-38)，
+// 且错误从插件内部事件流抛出、调用点 catch 接不住（12-15 PDA-17977 实锤）。串行化从根上消竞态。
+Future<void> _audioChain = Future<void>.value();
+Future<T> _audioSerial<T>(Future<T> Function() fn) {
+  final run = _audioChain.then((_) => fn());
+  _audioChain = run.then<void>((_) {}, onError: (Object _) {}); // 链只排队不传错：前单失败不堵后单
+  return run;
+}
+// ㉖v327 可恢复音频异常统一留痕：不再逃逸成「未捕获」，现场可查、App 不崩
+void _audioErr(Object e) {
+  try {
+    LocalLog.err('音频', e, StackTrace.current);
+  } catch (_) {}
+}
+
 // ===================== ⑭ 系统通知 + 语音播报 =====================
 // 通知：flutter_local_notifications 高优先级渠道（悬浮横幅/锁屏/息屏可见），
 //       铃声用 res/raw/reminder.wav（可自行替换同名文件，无需改代码）。
@@ -351,9 +367,16 @@ class NotifyService {
       File(wav).writeAsBytesSync([...head.buffer.asUint8List(), ...body]);
       final p = _digPlayer ??= AudioPlayer();
       // ㉖v312 同离线路径：stop 报 -38（已释放播放器）不得中断本次拼播（旧写法掉外层 catch 致整段静默）
-      await p.stop().catchError((Object _) {});
-      await p.setReleaseMode(ReleaseMode.release);
-      unawaited(p.play(DeviceFileSource(wav)).catchError((_) {})); // ㉖v312 顺手清掉冗余 cast（analyze 唯一 info）
+      // ㉖v327 三步入串行队列+异步守卫：setReleaseMode 裸奔与重入竞态是 -38 逃逸源
+      await _audioSerial(() async {
+        await p.stop().catchError((Object _) {});
+        await p.setReleaseMode(ReleaseMode.release).catchError((Object e) {
+          _audioErr(e);
+        });
+        unawaited(p.play(DeviceFileSource(wav)).catchError((Object e) {
+          _audioErr(e); // 即发即播：迟到原生错误也有接收者
+        }));
+      });
       return true; // 即发即播：不await完成事件，UI按钮不再被卡
     } catch (e) {
       debugPrint('[拼播失败] $e');
@@ -615,14 +638,20 @@ class VoicePack {
       final wav = '${dir.path}/vp_${DateTime.now().millisecondsSinceEpoch}.wav';
       File(wav)
           .writeAsBytesSync(_pcmToWav16(samples, (_tts.sampleRate as int)));
-      await _player.stop().catchError((Object _) {}); // ㉖v312 已释放播放器的 stop 报 -38 不中断本次播报（旧写法掉 catch 误判合成失败）
-      await _player.setReleaseMode(ReleaseMode.stop);
-      // 只等「发起播放」本身（3秒兜底防卡死），不等播完：播完事件在本机不可靠
-      // ㉖v312 先挂守卫再 await 超时：timeout 丢弃等待后，原生迟到的错误（MEDIA_ERROR -38 等）
-      //   仍有 catchError 接收，不再逃逸成「未捕获」上报（12-03 PDA-17977 四条空堆栈实锤）
-      final pf = _player.play(DeviceFileSource(wav));
-      pf.catchError((Object _) {});
-      await pf.timeout(const Duration(seconds: 3), onTimeout: () {});
+      // ㉖v327 三步整体入串行队列（与拼播/停止互斥，消重入竞态）；队列内仍保持
+      // 「先挂守卫再 await 超时」：timeout 丢弃等待后迟到原生错误仍有 catchError 接收（v312 语义不变）
+      await _audioSerial(() async {
+        await _player.stop().catchError((Object _) {}); // ㉖v312 已释放播放器的 stop 报 -38 不中断本次播报
+        await _player.setReleaseMode(ReleaseMode.stop).catchError((Object e) {
+          _audioErr(e);
+        });
+        // 只等「发起播放」本身（3秒兜底防卡死），不等播完：播完事件在本机不可靠
+        final pf = _player.play(DeviceFileSource(wav));
+        pf.catchError((Object e) {
+          _audioErr(e);
+        });
+        await pf.timeout(const Duration(seconds: 3), onTimeout: () {});
+      });
       started = true;
       try {
         sent?.deleteSync();
@@ -647,7 +676,10 @@ class VoicePack {
     try {
       // ㉖v312 同步 try 接不住异步错误：stop() 的 Future 必须自带守卫，
       //   否则已释放播放器报 -38 时错误无人接收，逃逸成「未捕获」上报（12-03 实锤第二条路径）
-      _player.stop().catchError((Object _) {});
+      // ㉖v327 入串行队列：停止不得与在途 play 交错（交错即原生非法态 -38）
+      unawaited(_audioSerial(() => _player.stop()).catchError((Object e) {
+        _audioErr(e);
+      }));
     } catch (_) {}
   }
 
