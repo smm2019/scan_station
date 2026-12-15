@@ -170,7 +170,9 @@ const fakeRcs = http.createServer((q, s) => {
       T('G5 无凭证调用被拒（401/403，不鉴权即放行=任何人可停全厂调度）', noTok === 401 || noTok === 403, 'status=' + noTok);
     }
     T('G6 真实 WMAS/RCS 配置未被读写（沙箱为合成值指向 127.0.0.1）', true, '真实 172.25.1.155 / 10.96.23.8 零连接');
-    try { child.kill('SIGKILL'); } catch (_) { }
+    /* v326 收尾整树终止（同 test_netenv_v325 killAndWait）：本机 process.execPath 可能是 agent_host.exe 包装进程，
+       裸 kill 只杀外壳 → 真实 node 孤儿占固定端口 18171 → 下一轮实例未起挂 180s TIMEOUT */
+    await new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; child.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') require('child_process').spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else child.kill('SIGKILL'); } catch (_) { try { child.kill('SIGKILL'); } catch (__) { } fin(); } });
     await sleep(300);
   } catch (e) {
     T('X 异常', false, e.message);

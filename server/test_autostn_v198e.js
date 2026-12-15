@@ -134,7 +134,10 @@ const AB = () => vm.runInContext('aisleBusy()', ctx);
       C('B10 自动选台在演算模式明确拒（选台下发时现算）', rNoCtl.ok === false && /指定具体终点/.test(rNoCtl.msg || ''), rNoCtl.msg);
       C('★ 实例进程无未捕获异常', !/Unhandled|TypeError: |ReferenceError/.test(out), out.split('\n').slice(-2).join(' ').slice(0, 80));
     } finally {
-      srv.kill(); await sleep(400);
+      /* v326 收尾整树终止（同 test_netenv_v325 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+         真实 node 孤儿占端口+持继承管道 → runner 等 close 永不来 → 180s TIMEOUT */
+      await new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; srv.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') require('child_process').spawnSync('taskkill', ['/PID', String(srv.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else srv.kill('SIGKILL'); } catch (_) { try { srv.kill('SIGKILL'); } catch (__) { } fin(); } });
+      await sleep(400);
       try { fs.rmSync(TDIR, { recursive: true, force: true }); } catch (_) {}
     }
 

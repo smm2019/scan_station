@@ -167,7 +167,12 @@ const make = new Function('db', 'Date', code + '\nreturn {schedBlockMark,schedBl
     chkT('E10 WMAS 不进车辆榜', !(j.cars || []).some((c) => c.id === 'WMAS'), JSON.stringify((j.cars || []).map((c) => c.id)));
     chkT('E11 服务无未捕获异常', uncaught.length === 0, uncaught.join('\n').slice(0, 160));
   } catch (e) { console.log('ERR', e.stack); fail += 2; total += 2; }
-  finally { try { srv.kill('SIGKILL'); } catch (_) {} fs.rmSync(TDIR, { recursive: true, force: true }); }
+  finally {
+    /* v326 收尾整树终止（同 test_netenv_v325 killAndWait）：agent_host.exe 包装下裸 kill 只杀外壳，
+       真实 node 孤儿占固定端口 8372+持继承管道 → runner 等 close 永不来 → 180s TIMEOUT */
+    await new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; srv.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') require('child_process').spawnSync('taskkill', ['/PID', String(srv.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else srv.kill('SIGKILL'); } catch (_) { try { srv.kill('SIGKILL'); } catch (__) { } fin(); } });
+    try { fs.rmSync(TDIR, { recursive: true, force: true }); } catch (_) {}
+  }
 
   // ===== F组 源码锚点（接线与关键逻辑在位）=====
   {

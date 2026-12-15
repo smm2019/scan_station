@@ -3155,6 +3155,13 @@ function transferFreeStns() {
     return true;
   });
 }
+// ㉜v326 派车节奏总闸（用户要求"想快就快想慢就慢"）：相邻两单真实下发的最小间隔 dispatchGapSec。
+// 0=不限（默认=现状行为，站台一空就发）；>0=距上次成功下发不足此秒数时本轮不发、保持排队下轮再看。
+// 只拦排队调度器与移库补发；人工一键叫车/接单即派/检验盘点发车不受限（人的即时意图优先）。
+// 内存态即可：重启后冷却清零=立即恢复派车，无账务实义不落盘。急料排序优先不变，只是同样要等间隔。
+let _lastLiveDispatch = 0;
+function dispatchCoolLeft(nowMs) { const g = Number(P().dispatchGapSec) || 0; if (g <= 0 || !_lastLiveDispatch) return 0; return Math.max(0, _lastLiveDispatch + g * 1000 - nowMs); }
+function dispatchCoolMark() { _lastLiveDispatch = Date.now(); }
 // ㉖v196 下发一条移库/返架队列项（接口即时尽力 与 调度tick补发 共用同一判据，单一实现防口径漂移）：
 // 并发 transferConc(0=不限) + aisleCap 同口径巷道闸门(起/终点巷道双向占名额)。
 // 返回 {ok已下发}/{queued:true 闸门满留排队}/{ok:false,dispatched:false 已试WMAS下发失败}
@@ -3192,7 +3199,7 @@ async function tryDispatchTransfer(item, tk, ab, flow) {
     item.state = r.ok ? '已下发' : '失败'; item.taskNo = r.taskNo || ''; item.err = r.ok ? '' : String(r.msg || '').slice(0, 80); if (r.ok) item.sentAt = Date.now(); item.updAt = Date.now();
     (item.trace = item.trace || []).push(r.ok ? 'WMAS建任务' + (r.taskNo || '') + '下发成功' : 'WMAS下发失败：' + String(r.msg || '').slice(0, 60));
     // ㉖v196 失败项不再静默删除（旧版 filter 掉=批量场景失败无声消失）：标失败留 trace，failKeepMin 自动回收，队列看板可见
-    if (r.ok) { flow.n++; if (kf) ab[kf] = (ab[kf] || 0) + 1; if (kt && kt !== kf) ab[kt] = (ab[kt] || 0) + 1; return { ok: true, msg: '已下发', taskNo: item.taskNo }; }
+    if (r.ok) { if (typeof dispatchCoolMark === 'function') dispatchCoolMark(); flow.n++; if (kf) ab[kf] = (ab[kf] || 0) + 1; if (kt && kt !== kf) ab[kt] = (ab[kt] || 0) + 1; return { ok: true, msg: '已下发', taskNo: item.taskNo }; } /* ㉜v326 记发车时刻（typeof 守卫=vm 抽函数测试无此助手时跳过） */
     return { ok: false, dispatched: false, msg: String(r.msg || '下发失败') };
   } catch (e) { item.state = '失败'; item.err = '下发异常:' + String((e && e.message) || e).slice(0, 60); item.updAt = Date.now(); return { ok: false, dispatched: false, msg: '下发异常' }; }
 }
@@ -3468,6 +3475,7 @@ const PARAMS = {
   forceWhyMinLen: { grp: '领料闸门', name: '强过原因最少字数', unit: '字', min: 0, max: 30, d: 6, tip: '㉖v167 重复标签点「强制继续」时原因栏的最低字数（PDA 与服务端双端校验，旧版 PDA 也绕不过）。现网强过原因大量只填「1」「。」甚至「测试」，等于没有留痕——11-12 N26K120114 就是填一个「1」把同一框重复入账，流水翻倍。除字数外还拒绝【整串只有数字/符号】的占位填写。0=关闭门槛（回退旧行为，不建议）' },
   outConsumeLedger: { grp: '存储配置', name: '出库即消本地账', unit: '档', min: 0, max: 2, d: 1, enum: [0, 1, 2], enumLabels: { 0: '0·关闭(只留痕不改账)', 1: '1·仅真实出库消账(默认)', 2: '2·移仓一并消' }, tip: '㉖v151 出库单（直调/MES转单）落库时同步消掉本地账本行，根治"直调只调MES四接口、本地账无人消"造成的幽灵框（来料区/货架库存与待入库虚高）。1=仅真实出库单消账（移仓单不消，保留 v108 标签回流语义，默认）；2=移仓单一并消（去向为线边仓/成品仓之外的仓间转移也认离架）；0=关闭（回退旧行为，只留痕不改账）。同托兄弟码一律不连坐删除，改站内消息点名交人工处置' },
   batch:          { grp: '调度节奏', name: '单轮最多下发', unit: '单', min: 1, max: 8, d: 4, tip: '排队调度器每轮最多真实下发几单（保守节奏）' },
+  dispatchGapSec: { grp: '调度节奏', name: '派车最小间隔', unit: '秒', min: 0, max: 600, d: 0, tip: '㉜v326 调度快慢总闸：相邻两单真实下发的最小间隔。0=不限（现状：站台一空就发，想快保持0）；调大=放慢派车节奏（每单至少隔此秒数，排队项自动顺延，急料/入库同样受间隔约束但排序优先不变）。与「RCS轮询间隔」「单轮最多下发」配合：轮询间隔=多久看一次，本值=两单之间至少歇多久，单轮最多下发=一轮最多发几单。保存即时生效无需重启；只影响排队调度与移库补发，人工一键叫车/接单即派不受限' },
   transferConc:   { grp: '调度节奏', name: '移库并发上限', unit: '条', min: 0, max: 8, d: 2, tip: '㉖v196 移库/返架(transfer)在途并发上限：批量移地面/返架不再一次铺满抢车，超出部分排队、调度器按空位匀速补发（与出库共享巷道 aisleCap 闸门）。0=不限（回退旧的"发起即全部直发"行为）；默认2' },
   agingMin:       { grp: '调度节奏', name: '排队防饿死升级', unit: '分钟', min: 2, max: 120, d: 10, tip: '普通队列项等待超此时长自动按急料优先级调度' },
   agvBlockRedMin: { grp: '调度节奏', name: '备料被挡红牌阈值', unit: '分钟', min: 5, max: 120, d: 15, tip: '㉖v237 备料看板被挡任务最长等待≥此值→安灯升红牌(需介入腾车/催单/人工发车)，未达阈值黄牌；绿=无被挡' },
@@ -12827,7 +12835,7 @@ async function dispatchOne(q, nowMs, runT, assigned, live) {
   let r;
   const _ov = {}; if (q.container) _ov.container = q.container; if (q.ref !== undefined) _ov.ref = q.ref;
   try { r = await wmasDispatchOne(q, tk, Object.keys(_ov).length ? _ov : undefined); } catch (e) { r = { ok: false, msg: '下发异常：' + e.message }; }
-  if (r && r.ok) { stnBook[stn] = { until: nowMs + stnEtaMs(q.fromLoc, stn), by: q.code }; q.trace.push('预约站台窗至 ' + new Date(stnBook[stn].until).toLocaleTimeString('zh-CN', { hour12: false }).slice(0, 5) + '（行程+缓冲+平均清台×' + P().stnWinPct + '%）'); } // ㉖v56 C 时间窗预约（含指定台：检验归位同腿撞台是实测痛点，一并预约）
+  if (r && r.ok) { dispatchCoolMark(); stnBook[stn] = { until: nowMs + stnEtaMs(q.fromLoc, stn), by: q.code }; q.trace.push('预约站台窗至 ' + new Date(stnBook[stn].until).toLocaleTimeString('zh-CN', { hour12: false }).slice(0, 5) + '（行程+缓冲+平均清台×' + P().stnWinPct + '%）'); } // ㉖v56 C 时间窗预约（含指定台：检验归位同腿撞台是实测痛点，一并预约）㉜v326 下发成功记发车时刻（派车最小间隔计时起点）
   q.state = r.ok ? '已下发' : '失败'; q.taskNo = r.container || ''; q.wmsTask = r.taskNo || ''; q.err = r.ok ? '' : r.msg;
   // ㉖v205 任务号→框/单登记（全腿通用咽喉，导出 D5 完成行回填权威源）：RCS 沉淀只有任务号与
   // 起终点，队列 2h 即出队——不在此刻登记，日后导出这三列永远空（用户实锤）。零件号按码查账本
@@ -12952,13 +12960,13 @@ async function agvDispatch(nowMs, runT) {
   // 全局在途<transferConc 且 起/终巷道占 aisleCap 名额 → 按 at 先后匀速下发；闸门满项保持排队下轮再补
   {
     const tq = (db.agvQueue || []).filter((q) => q.type === 'transfer' && !q.dry && q.state === '排队').sort((a, b) => (a.at || 0) - (b.at || 0));
-    if (tq.length) {
+    if (tq.length && dispatchCoolLeft(nowMs) <= 0) { /* ㉜v326 移库补发同受派车最小间隔约束（0=不限）；冷却中保持排队下轮再补 */
       const ttk = await wmasToken();
       if (ttk) {
         const _fl = { n: (db.agvQueue || []).filter((x) => x.type === 'transfer' && !x.dry && ['下发中', '已下发'].includes(x.state) && x.taskNo).length };
         const _ab = aisleBusy();
         let _mv = 0;
-        for (const t of tq) { const _rr = await tryDispatchTransfer(t, ttk, _ab, _fl); if (_rr.ok) _mv++; } // 逐条试：并发满快速返回、巷道满换下一条巷道
+        for (const t of tq) { const _rr = await tryDispatchTransfer(t, ttk, _ab, _fl); if (_rr.ok) _mv++; if (dispatchCoolLeft(Date.now()) > 0) break; /* ㉜v326 刚真发过→冷却起算同轮停发（0=不限时恒0不拦） */ } // 逐条试：并发满快速返回、巷道满换下一条巷道
         if (_mv) save();
       }
     }
@@ -13000,10 +13008,14 @@ async function agvDispatch(nowMs, runT) {
   const _grpOf = (q) => _grp[_qKey(q)];
   waiting.sort((a, b) => ((b.prio || 0) - (a.prio || 0)) || (_grpOf(b).rush ? 1 : 0) - (_grpOf(a).rush ? 1 : 0) || (_grpOf(a).at - _grpOf(b).at) || (a.at || 0) - (b.at || 0));
   const live = (db.agvDispatchMode || 'dry') === 'live';
+  /* ㉜v326 派车节奏总闸：距上次真实下发不足 dispatchGapSec 秒→本轮整批不发（保持排队，下轮再看）。
+     0=不限=现状；只拦排队调度器，人工一键叫车/接单即派不走此循环不受限。演算模式不拦（不真发车）。 */
+  if (live && dispatchCoolLeft(nowMs) > 0) return;
   const assigned = [];
   for (const q of waiting) {
     if (live && assigned.length >= P().batch) break; // 一轮最多下发 N 单，保守节奏
     await dispatchOne(q, nowMs, runT, assigned, live);
+    if (live && dispatchCoolLeft(Date.now()) > 0) break; /* ㉜v326 本轮刚真发过一单→冷却起算，同轮不再连发（防 batch>1 时一口气铺满绕过间隔） */
   }
 }
 
