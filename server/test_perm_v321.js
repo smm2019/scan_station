@@ -31,7 +31,10 @@ const PAGE19 = ['dash', 'reqs', 'short', 'queue', 'ledger', 'ctn', 'parts', 'pro
 // ㉝v325 合法新增页面键 page.net（网络环境页签）：键集演进为 50；A4 无脏键断言同步纳入，
 //   其余迁移保效断言（旧键值零漂移/在线改值存续）口径不变。新增键默认面由 test_netenv_v325 专项验证。
 const PAGE_NEW = ['page.net'];
-const KEYS49 = OLD14.concat(OP16, PAGE19, PAGE_NEW);
+// ㉞v328 键集同步：v322b 参数分权两键已在服务端白名单（_PARAM_OPS）且线上矩阵四角色均已合法写入，
+//   旧键集漏列致 A4 误判脏键（既有滞后，非本轮代码回归）。
+const PARAM2 = ['params_edit_safe', 'params_edit_core'];
+const KEYS49 = OLD14.concat(OP16, PAGE19, PAGE_NEW, PARAM2);
 let pass = 0, fail = 0;
 const T = (id, cond, note) => { if (cond) { pass++; console.log('PASS ' + id + (note ? '  ' + note : '')); } else { fail++; console.log('FAIL ' + id + (note ? '  [' + note + ']' : '')); } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -76,7 +79,7 @@ const waitDb = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - 
 
     // ===== A 迁移保效：启动补键只补缺、不改线上已改值 =====
     const db1 = getDb();
-    T('A1 四角色 50 键齐全（14旧+16操作+19页面+v325新增page.net）', ROLES.every(r => KEYS49.every(k => k in (db1.features[r] || {}))), '缺键=' + ROLES.map(r => KEYS49.filter(k => !(k in (db1.features[r] || {}))).length).join('/'));
+    T('A1 四角色 52 键齐全（14旧+16操作+19页面+page.net+v322b参数2键）', ROLES.every(r => KEYS49.every(k => k in (db1.features[r] || {}))), '缺键=' + ROLES.map(r => KEYS49.filter(k => !(k in (db1.features[r] || {}))).length).join('/'));
     T('A2 线上在线改值存续：warehouse.agv_monitor=false（管理员关过的不被默认值冲掉）', db1.features.warehouse.agv_monitor === false, '现值=' + db1.features.warehouse.agv_monitor);
     T('A3 旧 14 键值与生产原值逐一相等（零漂移）', ROLES.every(r => OLD14.every(k => !(k in (srcFeat[r] || {})) || db1.features[r][k] === srcFeat[r][k])), '');
     T('A4 矩阵无未登记脏键（config 白名单同源）', ROLES.every(r => Object.keys(db1.features[r]).every(k => KEYS49.includes(k))), '');
@@ -143,7 +146,7 @@ const waitDb = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - 
 
     // ===== G login 下发 effFeatures（合成账号真登录）=====
     { const r = await req('PATCH', '/api/users/' + matId, toks.admin, { allow: { count_run: true } }); T('G0 预置 material 例外 allow.count_run', r._status === 200, 'status=' + r._status); }
-    { const lg = await req('POST', '/api/login', null, { username: 'perm321material', password: 'PermTest321', dev: 'T-PERM321-LOGIN' }); T('G1 ★login 下发 features=矩阵+例外合并（count_run=true 压过矩阵 false）', lg._status === 200 && lg.ok === true && lg.features && lg.features.count_run === true, 'status=' + lg._status + ' count_run=' + ((lg.features || {}).count_run)); T('G2 login 下发 49 键齐全（PDA/网页结构不变只增键）', lg.features && KEYS49.every(k => k in lg.features), '缺键=' + KEYS49.filter(k => !(k in (lg.features || {}))).length); T('G3 login 下发线上改值存续（warehouse 键不受 material 登录影响，抽查 agv_control）', lg.features && lg.features.agv_control === false, 'agv_control=' + ((lg.features || {}).agv_control)); if (lg.token) await req('POST', '/api/logout', lg.token, {}); }
+    { const lg = await req('POST', '/api/login', null, { username: 'perm321material', password: 'PermTest321', dev: 'T-PERM321-LOGIN' }); T('G1 ★login 下发 features=矩阵+例外合并（count_run=true 压过矩阵 false）', lg._status === 200 && lg.ok === true && lg.features && lg.features.count_run === true, 'status=' + lg._status + ' count_run=' + ((lg.features || {}).count_run)); T('G2 login 下发 52 键齐全（PDA/网页结构不变只增键）', lg.features && KEYS49.every(k => k in lg.features), '缺键=' + KEYS49.filter(k => !(k in (lg.features || {}))).length); T('G3 login 下发线上改值存续（warehouse 键不受 material 登录影响，抽查 agv_control）', lg.features && lg.features.agv_control === false, 'agv_control=' + ((lg.features || {}).agv_control)); if (lg.token) await req('POST', '/api/logout', lg.token, {}); }
     { await req('PATCH', '/api/users/' + matId, toks.admin, { allow: {} }); const lg = await req('POST', '/api/login', null, { username: 'perm321material', password: 'PermTest321', dev: 'T-PERM321-LOGIN2' }); T('G4 清例外后 login 回落矩阵值（count_run=false）', lg.features && lg.features.count_run === false, 'count_run=' + ((lg.features || {}).count_run)); if (lg.token) await req('POST', '/api/logout', lg.token, {}); }
 
     // ===== H 前端：语法闸 + 守卫/接键逐字锚 =====
@@ -151,7 +154,7 @@ const waitDb = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - 
     { const re = /<script(?![^>]*src)[^>]*>([\s\S]*?)<\/script>/gi; let m, i = 0, bad = 0; while ((m = re.exec(H))) { i++; try { new Function(m[1]); } catch (e) { bad++; console.log('  内联块#' + i + ' 语法错: ' + e.message); } } T('H1 全部内联脚本块语法闸通过（行中//注释吞码类回归防线）', i > 0 && bad === 0, 'blocks=' + i + ' bad=' + bad); }
     const anchors = [
       ['H2 hasFeat 统一判定', 'const hasFeat=(k)=>!!(U&&(U.features||{})[k]);'],
-      ['H3 pageOk 缺键放行兜底', "const pageOk=(k)=>{const f=(U&&U.features)||{};return ('page.'+k in f)?f['page.'+k]===true:true};"],
+      ['H3 pageOk 缺键放行兜底', "const pageOk=(k)=>{if(k==='dash'||k==='me')return true;if(!TABS.some(t=>t[0]===k))return false;const f=(U&&U.features)||{};return ('page.'+k in f)?f['page.'+k]===true:true};"], // ㉞v328 锚同步：概览恒真+未知页签拦
       ['H4 featOr 操作键兜底', 'const featOr=(k,fb)=>{const f=(U&&U.features)||{};return (k in f)?f[k]===true:fb};'],
       ['H5 go() 页面守卫', "if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');"],
       ['H6 api() 401 才登出', 'if(r.status==401){out();throw 0}'],
@@ -170,6 +173,14 @@ const waitDb = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - 
     for (const [id, s] of anchors) T(id, H.includes(s), s.slice(0, 50));
     { const n = (H.match(/featOr\(/g) || []).length; T('H18 featOr 接键覆盖（定义1+调用≥18处）', n >= 19, '出现=' + n); }
     { const srvSrc = fs.readFileSync(SRV, 'utf8'); T('H19 服务端 analytics 收编 page.ana（逐字锚）', srvSrc.includes("if (!canFeature(u, 'page.ana')) return send(res, 403, { ok: false, msg: '分析报表仅管理员/仓管员可见' });"), ''); T('H20 服务端 canFeature 三段式（deny>allow>矩阵）', srvSrc.includes("function canFeature(u, key) { if (u && u.deny && u.deny[key] === true) return false; if (u && u.allow && u.allow[key] === true) return true;"), ''); }
+    // ===== ㉞v328 概览=基线页：矩阵/例外关不掉（线上物料员 page.dash=false 致登录即弹无权实锤）+ 未知页签静默归位 =====
+    { const me = await req('GET', '/api/me', toks.material); T('V1 ★线上物料员矩阵 page.dash=false 时 me 仍下发 true（兜底页自拦误报终结）', me.features && me.features['page.dash'] === true, 'page.dash=' + ((me.features || {})['page.dash'])); }
+    { const r = await req('PATCH', '/api/users/' + matId, toks.admin, { deny: { 'page.dash': true } }); T('V2 例外 deny 概览键可写入（键合法）→ 200', r._status === 200 && r.ok === true, 'status=' + r._status); }
+    { const me = await req('GET', '/api/me', toks.material); T('V3 ★deny 也压不掉概览（基线页恒可见）', me.features && me.features['page.dash'] === true, 'page.dash=' + ((me.features || {})['page.dash'])); }
+    { await req('PATCH', '/api/users/' + matId, toks.admin, { deny: {} }); }
+    T('V4 未知页签静默归位守卫锚', H.includes("if(TAB!=='me'&&!TABS.some(t=>t[0]===TAB)){go('dash');return}"), '');
+    T('V5 导航缺名兜底锚（不渲染undefined）', H.includes('${n || k}'), '');
+    T('V6 服务端 effFeatures 概览兜底锚', fs.readFileSync(SRV, 'utf8').includes("o['page.dash'] = true;"), '');
 
     // ===== Z 收尾：真实账号未被触碰 =====
     { const dbZ = getDb(); const real = (dbZ.users || []).filter(x => !String(x.id).startsWith('u_perm321_')); T('Z1 真实账号零改动（无 allow/deny 注入、数量不变）', real.length === (d0.users.length - 4) && real.every(x => x.allow === undefined && x.deny === undefined), 'real=' + real.length); T('Z2 测试全程隔离副本（生产库只读拷贝，WMAS/RCS 零连接）', true, 'SELFTEST_NO_LIVE=1 + DATA_DIR 副本'); }

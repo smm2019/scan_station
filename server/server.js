@@ -60,7 +60,7 @@ const _PAGE_KEYS = ['dash', 'reqs', 'short', 'queue', 'ledger', 'ctn', 'parts', 
 const _PAGE_CN = { dash: '概览', reqs: '领料单', short: '缺料反馈', queue: '备料看板', ledger: '货位账本', ctn: '容器管理', parts: '零件档案', proj: '项目', flow: '流水在线', fix: '修正与返架', insp: '检验工单', agv: '指挥舱', ana: '分析报告', exp: '导出中心', dict: '字典', trace: '追溯', fool: '防呆', inv: '盘点', net: '网络环境', admin: '控制后台' };
 const _OP_NEW = { scanlog_del: '流水删除', scanlog_cancel: '流水撤销', ledger_sync: '账本同步', scanlog_sync: '流水同步', out_sync: '出库同步', count_run: '盘点执行', req_manage: '备料接单管理', dict_edit: '字典维护', proj_edit: '项目维护', label_force: '标签强制放行', label_unsee: '撤销扫码防重', agv_release: '释放叫车占位', alarm_ack: '告警认领', tf_cancel: '移库取消收口', tpl_use: '模板领料', short_submit: '缺料提交' };
 // 页面默认：复刻旧版仅有的三条可见性规则（admin页仅admin、盘点页藏物料员、分析页仅仓管/admin），其余页全角色可见=保效
-const _pageDefaults = (role) => { const o = {}; for (const k of _PAGE_KEYS) o['page.' + k] = k === 'admin' ? role === 'admin' : k === 'inv' ? role !== 'material' : (k === 'ana' || k === 'net') ? (role === 'warehouse' || role === 'admin') : true; return o; }; /* ㉝v325 net 与 ana 同口径：含内部拓扑，默认仅仓管/admin */
+const _pageDefaults = (role) => { const o = {}; for (const k of _PAGE_KEYS) o['page.' + k] = k === 'dash' ? true : k === 'admin' ? role === 'admin' : k === 'inv' ? role !== 'material' : (k === 'ana' || k === 'net') ? (role === 'warehouse' || role === 'admin') : true; return o; }; /* ㉞v328 dash=基线页恒真 */ /* ㉝v325 net 与 ana 同口径：含内部拓扑，默认仅仓管/admin */
 // 新操作键默认：仓管/admin 放行（复刻旧 role 硬编码）；tpl_use 除检验员外全员（use 仅计数、任意登录角色原本可调，v145/v175 仓管载入实锤）、short_submit 全员（物料员自助提缺料是现有能力）
 const _opDefaults = (role) => { const o = {}; const wa = role === 'warehouse' || role === 'admin'; for (const k of Object.keys(_OP_NEW)) o[k] = k === 'short_submit' ? true : k === 'tpl_use' ? role !== 'inspector' : wa; return o; };
 const DEFAULT_FEATURES = {
@@ -75,7 +75,7 @@ for (const _r of ROLES) { Object.assign(DEFAULT_FEATURES[_r], _pageDefaults(_r),
 // ㉛v321 三段式：用户级 deny（额外关）＞ 用户级 allow（额外开）＞ 角色矩阵。签名不变，全部既有调用点自动获得覆盖能力。
 function canFeature(u, key) { if (u && u.deny && u.deny[key] === true) return false; if (u && u.allow && u.allow[key] === true) return true; return !!(db.features && db.features[u.role] && db.features[u.role][key] === true); }
 // 合并后的有效权限（登录/心跳下发用；PDA/网页拿到的就是覆盖后的最终结果，无需自行叠加）
-function effFeatures(u) { const o = Object.assign({}, (db.features && db.features[u.role]) || {}); if (u && u.allow) for (const k of Object.keys(u.allow)) if (u.allow[k] === true) o[k] = true; if (u && u.deny) for (const k of Object.keys(u.deny)) if (u.deny[k] === true) o[k] = false; return o; }
+function effFeatures(u) { const o = Object.assign({}, (db.features && db.features[u.role]) || {}); if (u && u.allow) for (const k of Object.keys(u.allow)) if (u.allow[k] === true) o[k] = true; if (u && u.deny) for (const k of Object.keys(u.deny)) if (u.deny[k] === true) o[k] = false; o['page.dash'] = true; /* ㉞v328 概览=全角色基线页兼兜底页，矩阵/例外关不掉（v321守卫误报实锤：物料员page.dash=false导致登录即弹无权） */ return o; }
 // ㉜v322b 参数配置分权两键：日常档（界面刷新/通知治理/数据保留/告警阈值）与核心档（调度/闸门/存储引擎等）。
 //   刻意不进 DEFAULT_FEATURES 矩阵与启动补键——canFeature 缺键=false，路由以「admin 或 已授权」判定，
 //   升级当天效果与旧版完全一致（参数页仍仅管理员）；管理员可在权限矩阵/用户例外里把日常档授给仓管等角色。

@@ -151,7 +151,7 @@ a{color:var(--pri)}
 const $=s=>document.querySelector(s),T=(m,g)=>{const e=document.createElement('div');e.className='toast';if(g)e.style.background='var(--ok)';e.textContent=m;document.body.appendChild(e);setTimeout(()=>e.remove(),3200)};
 let TK=localStorage.getItem('ck_tok')||'',U=JSON.parse(localStorage.getItem('ck_u')||'null'),TAB='dash',TM={},PF={},URS=30; // ㉖ URS=指挥舱页面自动刷新秒数（参数配置 uiRefreshSec，登录/心跳下发）
 const hasFeat=(k)=>!!(U&&(U.features||{})[k]); // ㉖v321 统一权限判定：登录/心跳下发的已是合并后有效权限（角色矩阵+用户例外），前端只读这一处
-const pageOk=(k)=>{const f=(U&&U.features)||{};return ('page.'+k in f)?f['page.'+k]===true:true}; // ㉖v321 页面键缺失=旧服务未升级，放行避免导航空白；新服务启动补键后 49 键齐全
+const pageOk=(k)=>{if(k==='dash'||k==='me')return true;if(!TABS.some(t=>t[0]===k))return false;const f=(U&&U.features)||{};return ('page.'+k in f)?f['page.'+k]===true:true}; // ㉖v321 页面键缺失=旧服务未升级，放行避免导航空白；㉞v328 概览=基线页恒可见（矩阵关不掉，兜底页自拦误报实锤）；未知页签一律拦（旧缓存怪键不再放行渲染undefined）
 const featOr=(k,fb)=>{const f=(U&&U.features)||{};return (k in f)?f[k]===true:fb}; // ㉖v321 操作键同款兜底：新服务读合并值（在线改/用户例外即时生效），旧服务缺键回落原角色规则保效
 const RFT=()=>Math.max(1,Number(URS)||30)*1000, RFTXT=()=>Math.max(1,Number(URS)||30)+'秒自动刷新';
 async function api(p,o={}){o.headers=Object.assign({'Content-Type':'application/json','Authorization':'Bearer '+TK},o.headers||{});if(o.body&&typeof o.body!=='string')o.body=JSON.stringify(o.body);
@@ -405,6 +405,7 @@ function go(t){t=String(t||'');const _s=t.indexOf('/');const _base=_s<0?t:t.slic
  let _tgt=_base; // ㉖v125 工作量已并入分析报告「实时工作量」子页：老链接/首页KPI/命令面板原样转发
  if(_base=='rpt'){ANA.tab='work';_tgt='ana'}
  TAB=_tgt||TAB||'dash';
+ if(TAB!=='me'&&!TABS.some(t=>t[0]===TAB)){go('dash');return} // ㉞v328 未知页签（旧缓存/怪hash）静默归位概览，不弹无权不渲染undefined
  if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');if(TAB!=='dash'){go('dash');return}TAB='dash'} // ㉖v321 页面守卫：与服务端 page.* 键同口径，深链/命令面板/前进后退统一拦
  if(TAB==='agv'&&_sub&&AGVKEY[_sub])AGVTAB=AGVKEY[_sub][1]; // 深链指定子页；无子页则沿用上次所在页（保险①）
  if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);const _p=({dash:pgDash,me:pgMe,reqs:pgReqs,short:pgShort,queue:pgQueue,ledger:pgLedger,ctn:pgCtn,parts:pgParts,proj:pgProj,flow:pgFlow,inv:pgInv,fix:pgFix,insp:pgInsp,agv:pgAgv,rpt:pgRpt,ana:pgAna,exp:pgExp,dict:pgDict,trace:pgTrace,fool:pgFool,net:pgNet,admin:pgAdmin})[TAB]();if(_p&&_p.catch)_p.catch((e)=>{try{$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题或服务未重启')+'　<button class="pill" onclick="go(\''+TAB+'\')">重试</button></div>'}catch(_){}})}
@@ -3032,7 +3033,7 @@ const UiTune = {
     if (out[0] !== 'dash') { out = out.filter((k) => k !== 'dash'); out.unshift('dash') }
     return out.map((k) => [k, nm[k]]);
   },
-  renderNav() { const nav = $('#nav'); if (!nav || !U || $('#app').classList.contains('hide')) return; nav.innerHTML = this.tabs().map(([k, n]) => `<button class="${k == TAB ? 'on' : ''}" onclick="go('${k}')">${n}</button>`).join(''); navBadge(window._lastRed || 0) },
+  renderNav() { const nav = $('#nav'); if (!nav || !U || $('#app').classList.contains('hide')) return; nav.innerHTML = this.tabs().map(([k, n]) => `<button class="${k == TAB ? 'on' : ''}" onclick="go('${k}')">${n || k}</button>`).join(''); /* ㉞v328 缺名兜底显示键名，绝不再渲染undefined */ navBadge(window._lastRed || 0) },
   enter(k) { const now = Date.now(); this.settle(now); this._c = k; this._at = now },
   settle(at) {
     const now = at || Date.now();

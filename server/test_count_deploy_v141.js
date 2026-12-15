@@ -41,13 +41,16 @@ async function start(extraParams, port) {
   const log = []; srv.stdout.on('data', (b) => log.push(String(b))); srv.stderr.on('data', (b) => log.push(String(b)));
   const BASE = 'http://127.0.0.1:' + port;
   let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
-  if (!up) { srv.kill('SIGKILL'); throw new Error('实例未就绪 ' + port); }
+  if (!up) { await killAndWait(srv); throw new Error('实例未就绪 ' + port); }
   const req = async (method, p, tk, body) => { const r = await fetch(BASE + p, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, tk ? { Authorization: 'Bearer ' + tk } : {}), body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: (await r.json().catch(() => ({}))) }; };
   const wh = (await req('POST', '/api/login', null, { username: 'dp_wh', password: 'E2e#Dp!141' })).json.token;
   const mat = (await req('POST', '/api/login', null, { username: 'dp_mat', password: 'E2e#Dp!141' })).json.token;
   return { srv, TDIR, BASE, req, wh, mat, log };
 }
-const stop = (i) => { i.srv.kill('SIGKILL'); fs.rmSync(i.TDIR, { recursive: true, force: true }); };
+/* ㉞v328 整树终止+等真退（v327 同族）：process.execPath 可能是 agent_host.exe 包装进程，
+   裸 kill 只杀外壳→真实 node 孤儿占固定口 8414-8416，下轮探活打到僵尸实例挂死超时。 */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
+const stop = async (i) => { await killAndWait(i.srv); fs.rmSync(i.TDIR, { recursive: true, force: true }); };
 
 (async () => {
   console.log('== N组 默认=人工拉取：不自动预下架（直接证据） ==');
@@ -60,7 +63,7 @@ const stop = (i) => { i.srv.kill('SIGKILL'); fs.rmSync(i.TDIR, { recursive: true
     chk('N2 两轮状态机后 busy=0（下架腿零自动下发）', l.busy, 0);
     chk('N3 工单全部保持 pending 且 outQueued=0', l.list.map((x) => [x.state, x.outQueued]), [['pending', 0], ['pending', 0], ['pending', 0], ['pending', 0]]);
     chk('N4 list 透出 autoDeploy=0', l.autoDeploy, 0);
-    stop(i);
+    await stop(i);
   }
 
   console.log('== D组 deploy 人工发车接口行为 ==');
@@ -90,7 +93,7 @@ const stop = (i) => { i.srv.kill('SIGKILL'); fs.rmSync(i.TDIR, { recursive: true
     const dbEnd = JSON.parse(fs.readFileSync(path.join(i.TDIR, 'db.json'), 'utf8'));
     const ops = (dbEnd.ops || []).filter((o) => /盘点发车/.test(String(o.act || '')));
     chkT('D5 pushOps 审计留痕（发车动作可查）', ops.length >= 1, JSON.stringify(ops.map((o) => o.act)).slice(0, 120));
-    stop(i);
+    await stop(i);
   }
 
   console.log('== A组 开关=1 自动发车回归（旧行为保留） ==');
@@ -102,7 +105,7 @@ const stop = (i) => { i.srv.kill('SIGKILL'); fs.rmSync(i.TDIR, { recursive: true
     const l = (await i.req('GET', '/api/count/list?all=1', i.wh)).json;
     chk('A2 自动模式两轮后 busy=conc 上限2（无需人工）', l.busy, 2);
     chk('A3 透出 autoDeploy=1', l.autoDeploy, 1);
-    stop(i);
+    await stop(i);
   }
 
   console.log('== S组 三端锚点与残留清零 ==');
