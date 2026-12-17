@@ -267,17 +267,27 @@ async function nTplPreload(){try{const j=await api('/api/req-templates');window.
  s.innerHTML='<option value="">载入模板…</option>'+window._nTpls.map(t=>`<option value="${t.id}">${_esc(t.name)}（${(t.items||[]).length}行${t.shared?'·共享':''}${t.byName?'·'+_esc(t.byName):''}）</option>`).join('');}
 function nTplLoad(){const s=document.getElementById('ntpl_sel');const t=(window._nTpls||[]).find(x=>x.id===s.value);
  if(!t){T('请先选择一个模板');return}
- const box=document.getElementById('nitems');box.innerHTML='';
- (t.items||[]).forEach(it=>{box.insertAdjacentHTML('beforeend',window._nrowTpl());const r=box.lastElementChild;const qb=Number(it.qty)||0;
+ const box=document.getElementById('nitems');
+ // ㉖v331 叠加式载入（用户实锤：A模板选1料+B模板选1料+C模板选2料要同单）：旧版 box.innerHTML='' 覆盖式，
+ // 载入第二个模板把第一个已填行全清掉。现对齐 PDA _forkTpl：已有零件号（含已填框数）一律保留，
+ // 空行先复用再追加；同零件重复载入跳过不覆盖手填数。v300 按需填框语义不变。
+ const have={};box.querySelectorAll('.nrow').forEach(r=>{const v=(r.querySelector('.npn').value||'').trim().toUpperCase();if(v)have[v]=1;});
+ let added=0,skip=0;
+ (t.items||[]).forEach(it=>{const pn=String(it.partNo||'').trim().toUpperCase();
+  if(pn&&have[pn]){skip++;return}
+  let r=[...box.querySelectorAll('.nrow')].find(x=>!(x.querySelector('.npn').value||'').trim()); // 优先复用空行（弹窗默认两空行）
+  if(!r){box.insertAdjacentHTML('beforeend',window._nrowTpl());r=box.lastElementChild;}
+  const qb=Number(it.qty)||0;
   r.querySelector('.npn').value=it.partNo||'';r.querySelector('.nnm').value=it.itemName||'';
   // ㉖v300 模板载入改"按需填框"（用户拍板）：框数留空（旧版自动填模板量并默认提交全量），
   // 框数框占位符+下方灰字提示"模板建议N框"，物料员要哪个填哪个，没填的行提交时自动剔除
   const qi=r.querySelector('.nqty');qi.value='';if(qb>0)qi.placeholder='模板'+qb+'框';
   try{nrowHint(qi);if(qb>0){const h=r.querySelector('.nhint');if(h&&!h.innerHTML.trim())h.innerHTML='<span style="color:var(--sub)">模板建议 '+qb+' 框 · 要就在左侧填数，不填不下单</span>'}}catch(_){}
+  if(pn)have[pn]=1;added++;
  }); // ㉖v300b forEach 收尾（第二次编辑曾误吞此收尾=与登录事故同类错，语法闸当场拦下）
- if(!(t.items||[]).length)box.innerHTML=window._nrowTpl()+window._nrowTpl();
+ if(!box.querySelectorAll('.nrow').length){box.insertAdjacentHTML('beforeend',window._nrowTpl());box.insertAdjacentHTML('beforeend',window._nrowTpl());} // 空模板兜底两空行（叠加式下不再清场）
  api('/api/req-templates/'+t.id+'/use',{method:'POST'}).catch(()=>{}); // 使用计数（与 PDA 载入同口径）
- T(`已载入「${t.name}」${(t.items||[]).length} 行，请核对框数后提交`,1);}
+ T(`已叠加载入「${t.name}」${added} 行${skip?'（'+skip+' 行已在清单，保留原行）':''}，可继续载入其他模板，填框数后提交`,1);}
 async function nTplSave(){const items=[];
  document.querySelectorAll('#nitems .nrow').forEach(r=>{const pn=(r.querySelector('.npn').value||'').trim().toUpperCase(),nm=(r.querySelector('.nnm').value||'').trim(),q=Number(r.querySelector('.nqty').value);
   if(pn&&q>0)items.push({partNo:pn,itemName:nm,qty:q});}); // 模板口径=框数（v71b 定死，载入端直接填框）

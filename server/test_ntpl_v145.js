@@ -9,7 +9,7 @@
 //  D组 弹窗接线锚点：工具条四件、preload 调用、_esc 复用
 //  Z  服务日志无未捕获异常
 const fs = require('fs'), path = require('path'), cp = require('child_process'), crypto = require('crypto'), vm = require('vm');
-const SRC = path.join(__dirname, 'data'), TDIR = path.join(__dirname, 'data_e2e_ntpl'), PORT = 8417, BASE = 'http://127.0.0.1:' + PORT;
+const SRC = path.join(__dirname, 'data'), TDIR = path.join(__dirname, 'data_e2e_ntpl'), PORT = Number(process.env.TEST_PORT || 8417), BASE = 'http://127.0.0.1:' + PORT; // ㉖v331 端口可环境变量覆盖（本机8417被桌面端组件占用时换口，默认不变）
 const html = fs.readFileSync(path.join(__dirname, 'public', 'console.html'), 'utf8');
 fs.rmSync(TDIR, { recursive: true, force: true }); fs.mkdirSync(TDIR, { recursive: true });
 fs.copyFileSync(path.join(SRC, 'db.json'), path.join(TDIR, 'db.json'));
@@ -37,7 +37,7 @@ function mkRow(pn, nm, q) { // mock 一行 DOM
   const els = { '.npn': { value: pn }, '.nnm': { value: nm }, '.nqty': { value: q }, '.nhint': { innerHTML: '' } };
   return { querySelector: (s) => els[s] };
 }
-function mkBox(rows) { const box = { innerHTML: '', _rows: [], lastElementChild: null, insertAdjacentHTML(pos, h) { const r = mkRow('', '', ''); this._rows.push(r); this.lastElementChild = r; }, querySelector: (s) => s === '.nrow' ? this._rows : null }; return box; }
+function mkBox(rows) { const _rows = []; const box = { innerHTML: '', _rows, lastElementChild: null, insertAdjacentHTML(pos, h) { const r = mkRow('', '', ''); _rows.push(r); box.lastElementChild = r; }, querySelector: (s) => s === '.nrow' ? (_rows[0] || null) : null, querySelectorAll: (s) => s === '.nrow' ? _rows : [] }; return box; } // ㉖v331 叠加式载入用 box.querySelectorAll('.nrow')，mock 补齐；闭包绑定 _rows（本机 vm 跨上下文 this 会丢失，箭头函数 this._rows 在沙箱内=undefined 实锤）
 function mkDoc(rows, box, selVal, sharedChecked) {
   return {
     getElementById: (id) => id === 'nitems' ? box : id === 'ntpl_sel' ? { value: selVal } : id === 'ntpl_sh' ? { checked: sharedChecked } : null,
@@ -99,6 +99,20 @@ function mkDoc(rows, box, selVal, sharedChecked) {
       selVal = 'nope'; box = mkBox();
       await vm.runInContext('__load()', ctx);
       chk('C3 未选中模板提示不重建', [apiLog.length, box._rows.length], [1, 0]);
+      // ===== C4 ㉖v331 叠加式载入（用户实锤：A/B/C 多模板各选几料同单）：二次载入不清已填行、同零件跳过 =====
+      tLog = []; apiLog = [];
+      ctx.window._nTpls = [
+        { id: 'rt_a', name: '模板A', items: [{ partNo: 'P1', itemName: '件一', qty: 4 }, { partNo: 'P2', itemName: '件二', qty: 1 }] },
+        { id: 'rt_b', name: '模板B', items: [{ partNo: 'P2', itemName: '件二', qty: 9 }, { partNo: 'P3', itemName: '件三', qty: 2 }] },
+      ];
+      box = mkBox(); selVal = 'rt_a';
+      await vm.runInContext('__load()', ctx);
+      box._rows[0].querySelector('.nqty').value = '1'; // 物料员在A模板行手填1框
+      selVal = 'rt_b';
+      await vm.runInContext('__load()', ctx);
+      chk('C4a 二次载入叠加：P1手填1框保留、P2跳过不覆盖、P3追加', [box._rows.length, box._rows[0].querySelector('.npn').value, box._rows[0].querySelector('.nqty').value, box._rows[2].querySelector('.npn').value, box._rows[2].querySelector('.nqty').placeholder], [3, 'P1', '1', 'P3', '模板2框']);
+      chkT('C4b 提示含叠加与保留语义', tLog.some((m) => /叠加/.test(m) && /保留原行/.test(m)), tLog.join('|').slice(0, 120));
+      chk('C4c 两次载入各上报 use', apiLog.filter((a) => /\/use$/.test(a[0])).map((a) => a[0]), ['/api/req-templates/rt_a/use', '/api/req-templates/rt_b/use']);
     }
     // ===== D组 弹窗接线锚点 =====
     chkT('D1 工具条四件在位（下拉/载入/存为/共享）', html.includes('id="ntpl_sel"') && html.includes('onclick="nTplLoad()"') && html.includes('onclick="nTplSave()"') && html.includes('id="ntpl_sh"'), '');

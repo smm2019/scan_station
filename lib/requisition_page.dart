@@ -2251,29 +2251,113 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
       _showShortShareSheet(t["name"].toString(), miss, recv);
   }
 
+  /// ㉖v331 模板载入共用核心（单载/多选批量共用）：叠加挂行（已在清单的零件保留不覆盖手填数）
+  /// + 缺料/催转入分流盘点（去重）。v300 按需填框、v315 挂进已选清单、v323 控制器先释放语义不变。
+  void _tplLoadCore(List<Map> tpls, List<Map> miss, List<Map> recv) {
+    final missSeen = <String>{}, recvSeen = <String>{};
+    for (final t in tpls) {
+      for (final it in List<Map>.from(t["items"] ?? [])) {
+        final pn = it["partNo"].toString();
+        final q = (it["qty"] as num?)?.toInt() ?? 1;
+        final rows = widget.parts.where((p) => p.partNo == pn).toList();
+        final pr = rows.isEmpty ? null : rows.first;
+        if (pr == null) {
+          if (missSeen.add(pn))
+            miss.add({"pn": pn, "nm": it["itemName"]?.toString() ?? "", "q": q});
+          continue;
+        }
+        if (pr.readyBoxes <= 0 && pr.recvBoxes > 0 && recvSeen.add(pn))
+          recv.add({"pn": pn, "nm": (it["itemName"]?.toString().isNotEmpty ?? false) ? it["itemName"].toString() : pr.itemName, "rb": pr.recvBoxes});
+        if (_order.contains(pn)) continue;
+        // ㉖v300 载入只给清单，框数留空由物料员按需填（填了才入选）
+        // ㉖v315 行挂进已选清单立即可见，不填不会下单
+        _qtyCtrl.remove(pn)?.dispose(); // ㉖v323 旧控制器先释放再换新，防泄漏
+        _qtyCtrl[pn] = TextEditingController();
+        _order.add(pn);
+        final qb = (it["qty"] as num?)?.toInt() ?? 0;
+        if (qb > 0) _tplQty[pn] = qb;
+      }
+      AuthApi.tplUse(t["id"].toString());
+    }
+    setState(() {}); // 缺料行照旧不进单，其余载入后在已选清单按需填框
+  }
+
+  /// ㉖v331 载入收尾：无缺料绿条提示；有缺料/催转入只弹一次汇总面板
+  /// （v282铁律：面板用根context弹，绝不吃已销毁弹层的context）
+  void _tplLoadFinish(String label, List<Map> miss, List<Map> recv) {
+    if (miss.isEmpty && recv.isEmpty) {
+      final rc = _globalNavigatorKey.currentContext;
+      if (rc != null && rc.mounted)
+        ScaffoldMessenger.of(rc).showSnackBar(SnackBar(
+            backgroundColor: Colors.green,
+            content: Text("✅ $label全部物料二楼有在架",
+                style: const TextStyle(fontSize: 13))));
+      return;
+    }
+    _showShortShareSheet(label, miss, recv);
+  }
+
   /// ㉖v62 产线模板弹层：点模板整单载入（无在架行自动跳过并提示），左滑删除
+  /// ㉖v331 多选勾选：勾多个模板点「一次载入」，缺料面板只弹一次汇总（用户拍板）
   void _showTplSheet() {
+    final sel = <String>{}; // ㉖v331 弹层内勾选态（StatefulBuilder 局部刷新）
     showModalBottomSheet(
         context: context,
-        builder: (mctx) => SafeArea(
+        builder: (mctx) => StatefulBuilder(
+            builder: (mctx, setSheet) => SafeArea(
                 child: ListView(shrinkWrap: true, children: [
-              const Padding(
-                  padding: EdgeInsets.all(12),
-                  child: Text("产线模板 · 点击整单载入",
-                      style: TextStyle(fontWeight: FontWeight.bold))),
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
+                  child: Row(children: [
+                    const Expanded(
+                        child: Text("产线模板 · 点名字整单载入，勾选可一次载入多个",
+                            style: TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 13))),
+                    if (sel.isNotEmpty)
+                      TextButton.icon(
+                          onPressed: () {
+                            final tpls = _tpls
+                                .where((t) =>
+                                    sel.contains(t["id"].toString()))
+                                .toList();
+                            Navigator.pop(mctx);
+                            final miss = <Map>[], recv = <Map>[];
+                            _tplLoadCore(tpls, miss, recv);
+                            _tplLoadFinish(
+                                "模板「${tpls.map((t) => t["name"]).join("、")}」",
+                                miss,
+                                recv);
+                          },
+                          icon: const Icon(Icons.playlist_add_check, size: 18),
+                          label: Text("一次载入(${sel.length})")),
+                  ])),
               ..._tpls.map((t) {
                 final items = List<Map>.from(t["items"] ?? []);
                 final mine = t["byName"]?.toString();
+                final tid = t["id"].toString();
                 return ListTile(
                   dense: true,
-                  leading: CircleAvatar(
-                      radius: 15,
-                      backgroundColor: t["shared"] == true
-                          ? const Color(0xFF26A69A)
-                          : const Color(0xFF5C6BC0),
-                      child: Text("${items.length}",
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.white))),
+                  leading: Row(mainAxisSize: MainAxisSize.min, children: [
+                    SizedBox(
+                        width: 28,
+                        child: Checkbox(
+                            value: sel.contains(tid),
+                            visualDensity: VisualDensity.compact,
+                            onChanged: (v) => setSheet(() {
+                                  if (v == true)
+                                    sel.add(tid);
+                                  else
+                                    sel.remove(tid);
+                                }))),
+                    CircleAvatar(
+                        radius: 15,
+                        backgroundColor: t["shared"] == true
+                            ? const Color(0xFF26A69A)
+                            : const Color(0xFF5C6BC0),
+                        child: Text("${items.length}",
+                            style: const TextStyle(
+                                fontSize: 12, color: Colors.white))),
+                  ]),
                   title: Text(t["name"]?.toString() ?? "",
                       style: const TextStyle(fontSize: 14)),
                   subtitle: Text(
@@ -2296,7 +2380,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                           icon: const Icon(Icons.delete_outline,
                               size: 20, color: Colors.redAccent),
                           onPressed: () async {
-                            await AuthApi.tplDelete(t["id"].toString());
+                            await AuthApi.tplDelete(tid);
                             final r = await AuthApi.tplList();
                             if (mounted && r["ok"] == true)
                               setState(() =>
@@ -2317,46 +2401,15 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                   onTap: () {
                     Navigator.pop(mctx);
                     // ㉖v283 对齐网页版分享面板（用户拍板"载入模板后直接显示哪些缺料、可多选分享"）：
-                    // 旧版只发一条10秒 SnackBar 一闪而过、按钮还会崩（v282案）；盘点后直接弹面板。
                     // 两类分流同网页：全厂零在架=缺料行（勾选分享）；货全在一楼来料区=催转入行（不算缺料）
+                    // ㉖v331 抽共用核心 _tplLoadCore/_tplLoadFinish，单载行为与旧版逐字等价
                     final miss = <Map>[], recv = <Map>[];
-                    for (final it in items) {
-                      final pn = it["partNo"].toString();
-                      final q = (it["qty"] as num?)?.toInt() ?? 1;
-                      final rows = widget.parts.where((p) => p.partNo == pn).toList();
-                      final pr = rows.isEmpty ? null : rows.first;
-                      if (pr == null) {
-                        miss.add({"pn": pn, "nm": it["itemName"]?.toString() ?? "", "q": q});
-                        continue;
-                      }
-                      if (pr.readyBoxes <= 0 && pr.recvBoxes > 0)
-                        recv.add({"pn": pn, "nm": (it["itemName"]?.toString().isNotEmpty ?? false) ? it["itemName"].toString() : pr.itemName, "rb": pr.recvBoxes});
-                      if (_order.contains(pn)) continue;
-                      // ㉖v300 同 _forkTpl：载入只给清单，框数留空由物料员按需填（填了才入选）
-                      // ㉖v315 同 _forkTpl：行挂进已选清单立即可见，不填不会下单
-                      _qtyCtrl.remove(pn)?.dispose(); // ㉖v323 旧控制器先释放再换新，防泄漏
-                      _qtyCtrl[pn] = TextEditingController();
-                      _order.add(pn);
-                      final qb = (it["qty"] as num?)?.toInt() ?? 0;
-                      if (qb > 0) _tplQty[pn] = qb;
-                    }
-                    setState(() {}); // 缺料行照旧不进单，其余载入后在已选清单按需填框
-                    AuthApi.tplUse(t["id"].toString());
-                    final tn = t["name"].toString();
-                    if (miss.isEmpty && recv.isEmpty) {
-                      final rc = _globalNavigatorKey.currentContext;
-                      if (rc != null && rc.mounted)
-                        ScaffoldMessenger.of(rc).showSnackBar(SnackBar(
-                            backgroundColor: Colors.green,
-                            content: Text("✅ 模板「$tn」全部物料二楼有在架",
-                                style: const TextStyle(fontSize: 13))));
-                      return;
-                    }
-                    _showShortShareSheet(tn, miss, recv); // v282铁律：面板用根context弹，绝不吃已销毁弹层的context
+                    _tplLoadCore([t], miss, recv);
+                    _tplLoadFinish("模板「${t["name"]}」", miss, recv);
                   },
                 );
               }),
-            ])));
+            ]))));
   }
 
   /// ㉖v292 建单清单缺料检测→分享面板（网页「缺料分享」按钮的 App 镜像）：
