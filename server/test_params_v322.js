@@ -22,7 +22,7 @@ const USERS = [
   { username: 'pv322_none', role: 'material', password: PW, name: 'v322无权限' },
 ];
 const SAFE_GRPS = ['界面刷新', '通知治理', '数据保留', '告警阈值'];
-const GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置']; // v324 新增「领料转入货位」组（紧跟领料闸门，与 server PARAM_GROUPS 同源同步）
+const GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '性能治理', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置']; // v324 新增「领料转入货位」组；v330 新增「性能治理」组（数据保留之后，与 server PARAM_GROUPS 同源同步）
 const STORAGE_KEYS = ['rackCount', 'rackCols', 'rackTiers', 'gndZones', 'gndRows', 'gndCols', 'recvRows', 'recvCols'];
 const NEW_KEYS = { freezeCapH: 24, freezeCoolMin: 60, estopEscMin: 10, estopEscMaxMin: 30, alertDedupDays: 7, agvSpeedMs: 0.8, stnBufferSec: 60, stnFallbackSec: 90, stnClearSec: 120, mesTimeoutSec: 15 };
 const P_ACTS = ['参数配置', '参数重置', '参数导入', '参数导出'];

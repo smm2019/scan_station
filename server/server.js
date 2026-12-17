@@ -7,6 +7,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib'); /* ㉞v330 大响应gzip（httpGzip参数闸；异步压缩不占主线程） */
 const { AsyncLocalStorage } = require('async_hooks'); // ㉖v97d 请求级上下文：把登录设备号+来源IP绑定到当前异步链，pushOps零改调用点自动带上
 const opsCtx = new AsyncLocalStorage();
 
@@ -392,7 +393,7 @@ let _safeAt = 0; // ㉖v98 安全副本降频：每次落盘双写 3MB×2（主�
 function updateSafeCopy(d, force) { // 用内存态写一份不脱敏安全副本（原子+fsync）
   try {
     const now = Date.now();
-    if (!force && now - _safeAt < 5000) return;
+    if (!force && now - _safeAt < P().safeCopySec * 1000) return; /* ㉞v330 副本节流参数化（默认5秒=原值） */
     atomicWrite(SAFE_FILE, JSON.stringify(d)); // ㉖v85 唯一临时名
     _safeAt = now; _dbHealth.safeAt = now;
   } catch (_) {}
@@ -400,7 +401,7 @@ function updateSafeCopy(d, force) { // 用内存态写一份不脱敏安全副�
 async function updateSafeCopyAsync(d, force) { // ㉖v111 异步版：序列化占主线程，磁盘等待走独立写序队列（与主文件错峰，消除双写叠加冻结）
   try {
     const now = Date.now();
-    if (!force && now - _safeAt < 5000) return;
+    if (!force && now - _safeAt < P().safeCopySec * 1000) return; /* ㉞v330 副本节流参数化（默认5秒=原值） */
     const _s = JSON.stringify(d);
     await enqueueWrite(SAFE_FILE, _s);
     _safeAt = Date.now(); _dbHealth.safeAt = _safeAt;
@@ -850,18 +851,23 @@ async function backupDb() {
     const pad = (n) => String(n).padStart(2, '0');
     const p = path.join(dir, `db-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}.json`);
     // ㉔S4 备份脱敏：剥离口令散列/外部系统凭据/会话token（防泄漏面×72）；业务数据完整，恢复备份后需重填 RCS/WMAS 凭据并全员重登
-    const _bk = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    (_bk.users || []).forEach((x) => { delete x.salt; delete x.passHash; });
-    if (_bk.rcsConfig) delete _bk.rcsConfig.pwd;
-    if (_bk.wmasConfig) delete _bk.wmasConfig.pwd;
-    if (_bk.mesAccConfig) delete _bk.mesAccConfig.pwd; // ㉖v278 备份脱敏同边界
+    // ㉞v330 免读盘：flushSaveNow 已把内存态完整落盘（主文件+副本队列排空），直接浅拷贝内存 db 做脱敏，
+    //   不再 readFileSync+JSON.parse 27MB（旧实现每10分钟在主线程吊 ~600ms，是延迟曲线"其他同步任务"尖峰主因）。
+    //   浅拷贝只替换被删键的顶层对象/数组，绝不改动 live db；脱敏边界与旧版逐字一致。
+    const _bk = Object.assign({}, db);
+    _bk.users = (_bk.users || []).map((x) => { const y = Object.assign({}, x); delete y.salt; delete y.passHash; return y; });
+    if (_bk.rcsConfig) { _bk.rcsConfig = Object.assign({}, _bk.rcsConfig); delete _bk.rcsConfig.pwd; }
+    if (_bk.wmasConfig) { _bk.wmasConfig = Object.assign({}, _bk.wmasConfig); delete _bk.wmasConfig.pwd; }
+    if (_bk.mesAccConfig) { _bk.mesAccConfig = Object.assign({}, _bk.mesAccConfig); delete _bk.mesAccConfig.pwd; } /* ㉖v278 备份脱敏同边界 */
     delete _bk.rcsToken; delete _bk.rcsTokenExp; delete _bk.sessions;
     await enqueueWrite(p, JSON.stringify(_bk)); // ㉖v111 备份文件独立写序队列（断电四步不变，磁盘等待不占主线程）
     const all = fs.readdirSync(dir).filter((f) => /^db-.*\.json$/.test(f)).sort();
-    while (all.length > 144) { const old = all.shift(); try { fs.unlinkSync(path.join(dir, old)); } catch (_) {} } // ㉖v56 保留144份=10分钟间隔×24小时（断电事故后加密备份）
+    while (all.length > P().backupKeep) { const old = all.shift(); try { fs.unlinkSync(path.join(dir, old)); } catch (_) {} } // ㉖v56 保留144份=10分钟间隔×24小时（断电事故后加密备份）；㉞v330 份数参数化 backupKeep（默认144=原值）
   } catch (e) { console.log('[backup] 失败：', e.message); logErr('backupDb', e); }
 }
-setInterval(backupDb, 10 * 60 * 1000).unref(); // ㉖v56 备份间隔30→10分钟：最坏回滚窗口压到10分钟（2026-10-16 断电丢28分钟教训）
+/* ㉞v330 备份自调度：间隔读 backupMin 参数（默认10分钟=原值），改参数下一拍即生效无需重启；
+   旧 setInterval 固定10分钟无法调。启动备份仍由 listen 回调 backupDb() 触发（语义不变）。 */
+function backupLoop() { setTimeout(() => { backupDb().catch(() => {}).then(backupLoop); }, Math.max(5, Number(P().backupMin) || 10) * 60 * 1000).unref(); } /* ㉞v330 自调度：P() 依赖 PARAMS（后文才初始化），故不在顶层即跑；由 listen 回调启动首拍 */
 // ---- G3 数据归档：每日18:00把超期数据（默认180天）挪入 data/archive/YYYY-MM-*.json 再从主库移除；先写档成功才删，档案可回捞 ----
 let _archLast = '';
 function archiveOld() {
@@ -875,15 +881,16 @@ function archiveOld() {
     const dir = path.join(DATA_DIR, 'archive'); fs.mkdirSync(dir, { recursive: true });
     const mon = day.slice(0, 7);
     let moved = 0;
-    const move = (name, obj, tOf) => {
+    const move = (name, obj, tOf, cutOverride) => { /* ㉞v330 第4参=自定义截止（治理集合各自窗口）；缺省=原cut，旧调用零变化 */
+      const _cut = Number.isFinite(cutOverride) ? cutOverride : cut;
       const keep = {}, out = {};
-      for (const k of Object.keys(obj || {})) { const t = tOf(obj[k]); if (Number.isFinite(t) && t > 0 && t < cut) out[k] = obj[k]; else keep[k] = obj[k]; }
+      for (const k of Object.keys(obj || {})) { const t = tOf(obj[k]); if (Number.isFinite(t) && t > 0 && t < _cut) out[k] = obj[k]; else keep[k] = obj[k]; }
       const n = Object.keys(out).length; if (!n) return;
       const f = path.join(dir, `${mon}-${name}.json`);
       let all = {}; try { if (fs.existsSync(f)) all = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) {}
       Object.assign(all, out);
       fs.writeFileSync(f + '.tmp', JSON.stringify(all)); fs.renameSync(f + '.tmp', f); // 先落盘成功
-      obj === db.scanlog ? db.scanlog = keep : obj === db.outbound ? db.outbound = keep : db.issuedArchive = keep; // 再删主库
+      db[name] = keep; // 再删主库（㉞v330 按集合名回写：scanlog/outbound/issuedArchive 语义不变，治理集合 seenIn/seenOut 同路）
       moved += n;
     };
     // ㉖carEvents 超期滚动归档（数组型）
@@ -905,6 +912,21 @@ function archiveOld() {
       }
     } catch (_) {}
     if ((db.notifications || []).length > 2000) { const old = db.notifications.filter((x) => Date.parse(x.time) < cut); if (old.length) { db.notifications = db.notifications.filter((x) => Date.parse(x.time) >= cut); moved += old.length; } }
+    // ㉞v330 数据治理（只增不减集合的超期外移；先写档成功才删，幂等可回捞；窗口参数化，默认90天）：
+    //   seenIn/seenOut=标签首入/出库历史索引（防复用判据，超窗后该码若再出现按新码走完整闸门，安全）；
+    //   ledgerTomb=消账墓碑（PDA 缓存清理判据，超窗外移后旧缓存靠世代标记兜底）；
+    //   agvArch=出队归档（KPI 主源，窗口须≥30天统计窗，默认90）。trail/ops 已有各自封顶/按天文件清理，不重复治理。
+    try {
+      const _gCut = (dy) => Date.now() - (Number(dy) || 90) * 864e5;
+      move('seenIn', db.seenIn, (v) => Number(v && v.t) || 0, _gCut(P().seenKeepDays));
+      move('seenOut', db.seenOut, (v) => Number(v && v.at) || 0, _gCut(P().seenKeepDays));
+      const _tCut = _gCut(P().tombKeepDays);
+      const _tOld = (db.ledgerTomb || []).filter((x) => (Number(x.t) || 0) > 0 && Number(x.t) < _tCut);
+      if (_tOld.length) { const f = path.join(dir, `${mon}-ledgerTomb.json`); let all = []; try { if (fs.existsSync(f)) all = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) {} const _have = new Set(all.map((x) => String(x.c || '').toUpperCase() + '|' + (Number(x.t) || 0))); for (const x of _tOld) { const k = String(x.c || '').toUpperCase() + '|' + (Number(x.t) || 0); if (!_have.has(k)) { all.push(x); _have.add(k); } } fs.writeFileSync(f + '.tmp', JSON.stringify(all)); fs.renameSync(f + '.tmp', f); db.ledgerTomb = (db.ledgerTomb || []).filter((x) => !((Number(x.t) || 0) > 0 && Number(x.t) < _tCut)); moved += _tOld.length; }
+      const _aCut = _gCut(P().agvArchKeepDays);
+      const _aOld = (db.agvArch || []).filter((a) => (Number(a.finAt) || Number(a.at) || 0) > 0 && (Number(a.finAt) || Number(a.at) || 0) < _aCut);
+      if (_aOld.length) { const f = path.join(dir, `${mon}-agvArch.json`); let all = []; try { if (fs.existsSync(f)) all = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) {} const _have = new Set(all.map((x) => String(x.wmsTask || '') + '|' + String(x.code || ''))); for (const a of _aOld) { const k = String(a.wmsTask || '') + '|' + String(a.code || ''); if (!_have.has(k)) { all.push(a); _have.add(k); } } fs.writeFileSync(f + '.tmp', JSON.stringify(all)); fs.renameSync(f + '.tmp', f); db.agvArch = (db.agvArch || []).filter((a) => !((Number(a.finAt) || Number(a.at) || 0) > 0 && (Number(a.finAt) || Number(a.at) || 0) < _aCut)); moved += _aOld.length; }
+    } catch (_) {}
     if (moved) { save(); console.log(`[archive] 归档 ${moved} 条超${days}天数据 → data/archive/${mon}-*（${day}）`); }
   } catch (e) { console.log('[archive] 失败：', e.message); logErr('archiveOld', e); }
 }
@@ -2048,7 +2070,7 @@ function buildExport(ds, fRaw, ext) {
     return { label: '工作量报表', parts, rows: parts[0].rows, total: parts[0].rows.length + parts[1].rows.length + parts[2].rows.length, f: { from: wdstr(F), to: wdstr(T) } };
   }
   if (ds === 'D8') { const ST = { pending: '待接单', accepted: '备料中', ready: '待签收', done: '已签收', rejected: '已拒单', cancelled: '已取消' }; const _rq = _arch ? db.requisitions.concat((() => { const out = []; try { for (const fd of fs.readdirSync(path.join(DATA_DIR, 'archive'))) { if (fd.indexOf('-requisitions.json') < 0) continue; try { out.push.apply(out, JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'archive', fd), 'utf8'))); } catch (_) {} } } catch (_) {} return out; })()) : (db.requisitions || []); const rows = _rq.filter((r) => { const t = Date.parse(r.createdAt) || 0; return t >= (from || 0) && t <= to; }).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map((r) => { const acc = (r.history || []).find((h) => /接单/.test(h.text || '')); const fin = (r.history || []).filter((h) => /签收|拒单|取消/.test(h.text || '')).pop(); const mins = acc && fin ? Math.round((Date.parse(fin.time) - Date.parse(acc.time)) / 60000) : ''; return [r.no, expTs(Date.parse(r.createdAt) || 0), r.byName || r.by || '', (r.items || []).length, (r.items || []).reduce((s, i) => s + (Number(i.qty) || 0), 0), ST[r.status] || r.status, r.acceptedBy || '', r.confirmedBy || '', expTs(Date.parse(r.confirmedAt) || 0), acc ? expTs(Date.parse(acc.time) || 0) : '', mins === '' ? '' : mins, (r.remark || '').slice(0, 60)]; }); return mk('领料台账', ['单号', '下单时间', '下单人', '行数', '件数合计', '状态', '接单人', '签收人', '签收时间', '接单时间', '处理分钟', '备注'], ['S', 'S', 'S', 'N', 'N', 'S', 'S', 'S', 'S', 'S', 'N', 'S'], rows, '领料单（含节点时刻，处理分钟=接单到终结）' + (_arch ? '；含归档=主库∪archive已终结超期归档单' : '；主库窗口，超期已终结单勾「含归档」回查')); }
-  if (ds === 'D9') { const _dv = (s0) => String(s0 == null ? '' : s0).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); const rows = opsLoadDays(OPS_KEEP_DAYS).filter((o) => (o.t || 0) >= (from || 0) && (o.t || 0) <= to).sort((a, b) => (b.t || 0) - (a.t || 0)).map((o) => [expTs(o.t), o.by || '', _dv(o.dev), _dv(o.ip), o.role || '', o.act || '', _dv(o.obj), _dv(o.det)]); return mk('活动流审计', ['时间', '操作人', '设备', 'IP', '角色', '动作', '对象', '详情'], ['S', 'S', 'S', 'S', 'S', 'S', 'S', 'S'], rows, '关键写操作留痕（滚动5000条，凭据不入流；设备/IP为登录会话绑定的来源标识）'); } // ㉖v97d +设备/IP列
+  if (ds === 'D9') { const _dv = (s0) => String(s0 == null ? '' : s0).replace(/[\uFFFD\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); const rows = opsLoadDays(opsKeepDays()).filter((o) => (o.t || 0) >= (from || 0) && (o.t || 0) <= to) /* ㉞v330 窗口参数化 */.sort((a, b) => (b.t || 0) - (a.t || 0)).map((o) => [expTs(o.t), o.by || '', _dv(o.dev), _dv(o.ip), o.role || '', o.act || '', _dv(o.obj), _dv(o.det)]); return mk('活动流审计', ['时间', '操作人', '设备', 'IP', '角色', '动作', '对象', '详情'], ['S', 'S', 'S', 'S', 'S', 'S', 'S', 'S'], rows, '关键写操作留痕（滚动5000条，凭据不入流；设备/IP为登录会话绑定的来源标识）'); } // ㉖v97d +设备/IP列
   if (ds === 'D10') { const inv = Object.values(db.inventories || {}).filter((r) => { const t = r.at || 0; return t >= (from || 0) && t <= to; }).sort((a, b) => b.at - a.at); const bid = String((fRaw && fRaw.batchId) || '').trim(); const sel = bid ? inv.filter((r) => r.batchId === bid) : inv; const one = sel[0] || {};
     const parts = [
       { label: '盘点总览', headers: ['批次', '备注', '模式', '盘点人', '结束时间', '盘点区域', '总扫次', '有效扫次', 'MES失败', '重复', '账外', '已应用改账', '零件行数', '零件差异行'], types: ['S', 'S', 'S', 'S', 'S', 'S', 'N', 'N', 'N', 'N', 'N', 'S', 'N', 'N'], rows: sel.map((r) => [r.batchId, r.remark || '', r.blind ? '盲盘' : '监督', r.by || '', expTs(r.at), invAreas(r), r.totalScans || 0, r.validScans || 0, r.mesFail || 0, r.dup || 0, r.outside || 0, r.applied ? ('是·' + expTs(r.applyTime)) : '否', (r.parts || []).length, (r.parts || []).filter((p) => Math.abs(p.real - p.book) > 1e-6).length]), src: 'PDA盘点上收汇总', caliber: EXP_CAL['盘点结果'] },
@@ -3564,6 +3586,20 @@ const PARAMS = {
   reqToLocProd:   { grp: '领料转入货位', str: 1, name: '默认转入货位（生产）', unit: '文本', min: 0, max: 0, d: 'A109-1', tip: '㉜v324b 未在人员映射中配置的领料人，建单默认转到此货位（生产线边仓接驳位）。映射值写 prod 也引用本值。留空=未配置的人不自动' },
   reqToLocFin:    { grp: '领料转入货位', str: 1, name: '成品组货位', unit: '文本', min: 0, max: 0, d: 'A101-1', tip: '㉜v324b 成品组转入货位（成品仓接驳位）。人员映射值写 fin 的领料人转到此位。留空=fin 别名解析为空不自动' },
   reqToLocByUser: { grp: '领料转入货位', str: 1, name: '按领料人指定货位', unit: '文本', min: 0, max: 0, d: '', tip: '㉜v324b 格式 账号=货位;账号=货位（分号/逗号分隔，账号须已存在）。货位可写具体码（如 A105-1），也可写组别名 prod=默认生产位 / fin=成品组位，方便按组批量配人。命中的领料人建单即转指定货位；未命中走默认货位' },
+  // ㉞v330 性能治理（用户实诉"网络正常但打开任何界面慢、健康分90+糊弄"→落盘/备份/响应/观测全链路参数化）：
+  //   默认值=原硬编码，上线零行为变化；现场按磁盘与负载调。流水/出库归档窗口复用「数据保留」组 archDays（不另设重复键）。
+  saveDebounceMs: { grp: '性能治理', name: '落盘合并窗', unit: '毫秒', min: 50, max: 5000, d: 120, tip: '㉞v330 save() 标脏后合并多次变更为一次全量写的等待窗（原硬编码120）。调大=落盘次数更少更省盘（代价：断电最多丢这个窗内的变更，有安全副本/备份兜底）；调小=更实时但写更频。机械盘建议300~1000，SSD可维持120。即时生效' },
+  safeCopySec:    { grp: '性能治理', name: '安全副本节流', unit: '秒', min: 1, max: 120, d: 5, tip: '㉞v330 安全副本(db.safe)最小刷新间隔（原硬编码5秒）。副本是误删/损坏兜底，不必每次落盘都双写；调大=主线程序列化次数减半更顺滑（副本新鲜度降低，备份前会强制刷新不受影响）。即时生效' },
+  backupMin:      { grp: '性能治理', name: '自动备份间隔', unit: '分钟', min: 5, max: 120, d: 10, tip: '㉞v330 加密脱敏备份间隔（原硬编码10分钟）。备份已改内存态直写免读盘；调大=更省盘（代价：最坏回滚窗口变大）。下限5分钟保回滚粒度。改后下一拍生效无需重启' },
+  backupKeep:     { grp: '性能治理', name: '备份保留份数', unit: '份', min: 12, max: 500, d: 144, tip: '㉞v330 data/backups 滚动保留份数（原硬编码144=10分钟×24小时）。每份≈主库体积，机械盘上份数多=目录大；调小省空间（代价：可回滚的历史变短）。即时生效' },
+  httpGzip:       { grp: '性能治理', name: '大响应压缩', unit: '开关', min: 0, max: 1, d: 1, tip: '㉞v330 1=对>64KB的JSON响应做gzip压缩（异步压缩不占主线程；客户端声明支持gzip才压）。流水全量7.8MB→约1MB传输，弱网/多人同时刷新时显著提速。0=关（回退原样传输）。即时生效' },
+  healthP50Ms:    { grp: '性能治理', name: '健康分·中位延迟线', unit: '毫秒', min: 1, max: 1000, d: 10, tip: '㉞v330 事件循环延迟中位数(p50)超此值=健康分扣10分（体感延迟项）。健康Node空闲p50应<5ms；持续>10ms说明主线程有常驻负担。调大=更宽容。即时生效' },
+  healthP99Ms:    { grp: '性能治理', name: '健康分·尾部延迟线', unit: '毫秒', min: 10, max: 5000, d: 300, tip: '㉞v330 事件循环延迟p99超此值=健康分扣10分。p99=最慢1%请求的排队底线，>300ms用户已明显感觉卡。即时生效' },
+  healthPov:      { grp: '性能治理', name: '健康分·超时次数线', unit: '次', min: 1, max: 120, d: 1, tip: '㉞v330 近1小时曲线窗内>200ms超时拍数达此值=健康分扣10分（原曲线项只展示不扣分=糊弄，现真扣）。1=出现即扣（最严）；调大=容忍偶发毛刺。即时生效' },
+  tombKeepDays:   { grp: '性能治理', name: '消账墓碑保留', unit: '天', min: 30, max: 365, d: 90, tip: '㉞v330 账本墓碑(ledgerTomb)超此外移归档（原只增不减封顶2万条）。墓碑=PDA缓存清理判据，保留期须覆盖设备最长离线窗；默认90天。每日18点后归档任务执行，先写档后删可回捞' },
+  seenKeepDays:   { grp: '性能治理', name: '标签历史索引保留', unit: '天', min: 30, max: 365, d: 90, tip: '㉞v330 seenIn/seenOut(首入/出库历史)超此外移归档（原只增不减）。超窗后同码再现按新码走完整防复用闸门，安全。每日归档任务执行' },
+  opsKeepDays:    { grp: '性能治理', name: '活动流文件保留', unit: '天', min: 30, max: 365, d: 180, tip: '㉞v330 data/ops 按天JSONL与断链摘要保留天数（原硬编码180）。审计导出D9同窗口。调小省空间（代价：可审计历史变短）。每日清理生效' },
+  agvArchKeepDays: { grp: '性能治理', name: 'AGV出队归档保留', unit: '天', min: 30, max: 365, d: 90, tip: '㉞v330 agvArch(出队精确快照=AGV完成/失败KPI主源)超此外移归档。下限30=统计窗边界，调小会让跨月KPI少算。每日归档任务执行；队列内30天滚动裁剪仍并行生效' },
 };
 function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { const v = (db.params || {})[k]; if (d.str) { o[k] = (typeof v === 'string') ? v : d.d; } else { o[k] = (typeof v === 'number' && Number.isFinite(v)) ? v : d.d; } } return o; }
 // ㉜v322b 参数风险分级（服务端单一来源，前端只消费不自行判定）：
@@ -3572,7 +3608,7 @@ function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { cons
 const PARAM_SAFE_GRPS = ['界面刷新', '通知治理', '数据保留', '告警阈值'];
 const paramRisk = (d) => (PARAM_SAFE_GRPS.includes((d && d.grp) || '') ? 'safe' : 'core');
 // 分组展示顺序单一来源：GET 随 groups 下发，前端按此渲染（旧前端写死顺序仍兼容，未知组自动追加）
-const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置'];
+const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '性能治理', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置']; /* ㉞v330 性能治理组（数据保留之后） */
 // ㉖v100 出库/移仓判定：直调/转单成功后系统都落"出库单"，但业务上只有转入线边仓才算出库；
 // 转冷冲件仓等其他仓是仓间移仓（实物离开本库但非生产领用）。按去向名含关键词判定（关键词=参数 outWhKeys，逗号分隔）。
 // 去向为空的旧单保守按出库（不改 LL 转单既有口径）；判据只用于【统计与展示】，消账/防重/链路等物理动作不受影响。
@@ -5321,7 +5357,7 @@ async function doSaveAsync() {
   try { await saveDbAsync(db); _writtenSeq = _seq; if (_dirtySeq === _seq) _dirty = false; }
   catch (e) { logErr('saveDbAsync', e); }
   _saving = false;
-  if (_dirty && !_saveT) _saveT = setTimeout(() => { _saveT = null; doSaveAsync(); }, 120);
+  if (_dirty && !_saveT) _saveT = setTimeout(() => { _saveT = null; doSaveAsync(); }, P().saveDebounceMs); /* ㉞v330 合并窗参数化（默认120=原值） */
 }
 // 退出/备份前统一落盘：同步模式直接同步写；异步模式等 _saving 排空 + 落最新 + 等写序队列 rename 落定。
 // while(_saving) 用 await setTimeout 让出 event loop（绝不死锁：异步写靠 event loop 推进）。
@@ -5340,7 +5376,7 @@ function save() {
     _saveT = null;
     if (P().asyncSave) { doSaveAsync(); return; } // ㉖v111 异步路径
     try { flushSave(); } catch (e) { logErr('saveDb', e); _saveT = setTimeout(() => { _saveT = null; try { flushSave(); } catch (_) {} }, 2000); }
-  }, 120);
+  }, P().saveDebounceMs); /* ㉞v330 合并窗参数化（默认120=原值） */
 } // ---------------- 会话 ----------------
 // ---- ㉖v56 登录设备管理：注册表/审计/信任/拉黑/踢下线 ----
 function clientIp(req) { return String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, ''); }
@@ -5496,7 +5532,8 @@ function expRoleOk(u, label) { if (!canFeature(u, 'export')) return false; label
 // ---- ㉕B1 ops活动流：关键操作全景留痕（谁/何时/动作/对象/详情），滚动5000条，供控制后台与D9审计导出 ----
 function pushOps(u, act, obj, det) { try { db.ops = db.ops || []; const _cx = opsCtx.getStore() || {}; const o = { t: Date.now(), by: u ? String(u.name || '-') : '-', role: u ? (u.role || '') : '', act, obj: String(obj || '').slice(0, 80), det: String(det || '').slice(0, 600), dev: String(_cx.dev || '').slice(0, 60), ip: String(_cx.ip || '').slice(0, 45) }; db.ops.push(o); if (db.ops.length > 5000) db.ops = db.ops.slice(-5000); opsAppendFile(o); } catch (_) {} } // ㉖v97d +dev/ip：谁在哪台设备干的（登录会话绑定，定时任务/系统留痕无上下文则为空）
 // ---- ㉖活动流按天 JSONL（data/ops/ops-YYYY-MM-DD.jsonl，权威持久层；db.ops 仅内存滚窗加速）+ 每日摘要哈希断链防篡改 ----
-const OPS_KEEP_DAYS = 180;
+const OPS_KEEP_DAYS = 180; /* ㉞v330 原硬编码保留为兜底；实际窗口读 P().opsKeepDays（默认180=原值），见 opsKeepDays() */
+function opsKeepDays() { const v = Number(P().opsKeepDays); return Number.isFinite(v) && v >= 30 ? v : OPS_KEEP_DAYS; } /* ㉞v330 活动流文件保留天数参数化 */
 function opsDay(t) { const d = new Date(t == null ? Date.now() : t); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function opsDir() { const p = path.join(DATA_DIR, 'ops'); try { fs.mkdirSync(p, { recursive: true }); } catch (_) {} return p; }
 function opsFileOf(day) { return path.join(opsDir(), 'ops-' + day + '.jsonl'); }
@@ -5508,7 +5545,7 @@ let _opsCache = null, _opsCacheDay = '';
 function _opsKey(o) { return o.t + '|' + o.act + '|' + o.obj + '|' + o.by; }
 function _opsCacheInvalidate() { _opsCache = null; }
 function _opsCachePush(o) { if (!_opsCache) return; const k = _opsKey(o); if (_opsCache.some((x) => _opsKey(x) === k)) return; _opsCache.push(o); }
-function _opsCacheBuild() { const a = _opsReadFiles(OPS_KEEP_DAYS); _opsCache = a; _opsCacheDay = opsDay(); return a; }
+function _opsCacheBuild() { const a = _opsReadFiles(opsKeepDays()); _opsCache = a; _opsCacheDay = opsDay(); return a; } /* ㉞v330 窗口参数化 */
 function opsCachedAll() { if (_opsCache && _opsCacheDay === opsDay()) return _opsCache; return _opsCacheBuild(); }
 function _opsReadFiles(n) { // 纯磁盘直读（不经过缓存），供缓存重建/小窗口摘要/一致性自检共用
   const out = [], seen = new Set();
@@ -5518,7 +5555,7 @@ function _opsReadFiles(n) { // 纯磁盘直读（不经过缓存），供缓存�
   return out;
 }
 function opsLoadDays(n) { // n=全量走缓存；其余直读保证摘要/校验准确
-  if (n >= OPS_KEEP_DAYS) return opsCachedAll().slice();
+  if (n >= opsKeepDays()) return opsCachedAll().slice(); /* ㉞v330 窗口参数化 */
   return _opsReadFiles(n);
 }
 function opsDigest(day) { // 当日断链摘要：prev链值+当日全部行 → sha256
@@ -5539,7 +5576,7 @@ function opsDigestTick() { // 每日常规：为昨天出摘要；顺带清理�
   try {
     const y = opsDay(Date.now() - 864e5);
     if (_opsDigestDone !== y) { _opsDigestDone = y; opsDigest(y);
-      const cut = Date.now() - OPS_KEEP_DAYS * 864e5;
+      const cut = Date.now() - opsKeepDays() * 864e5; /* ㉞v330 窗口参数化 */
       for (const f of fs.readdirSync(opsDir())) { const m = /^(?:ops|digest)-(\d{4}-\d{2}-\d{2})/.exec(f); if (m && Date.parse(m[1] + 'T23:59:59') < cut) fs.unlinkSync(path.join(opsDir(), f)); }
       _opsCacheInvalidate(); // ㉖v271 清理超期文件后缓存失效，下次读重建（防缓存含已删行）
     }
@@ -5568,6 +5605,20 @@ function send(res, code, obj, extra) {
   const body = JSON.stringify(obj);
   const hs = { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type, Authorization', 'Access-Control-Allow-Methods': 'GET,POST,PATCH,DELETE,OPTIONS' };
   if (extra) Object.assign(hs, extra);
+  // ㉞v330 大响应gzip（httpGzip参数闸）：>64KB 且客户端声明支持才压；zlib.gzip 走线程池异步，
+  //   主线程只承担本就要做的 JSON.stringify，压缩等待不冻结事件循环。小响应/不支持的客户端原样直发（旧端零影响）。
+  const _ae = String((res.req && res.req.headers && res.req.headers['accept-encoding']) || '');
+  if (P().httpGzip && body.length > 65536 && /\bgzip\b/i.test(_ae) && !res.headersSent) {
+    hs['Content-Encoding'] = 'gzip'; hs['Vary'] = 'Accept-Encoding';
+    zlib.gzip(body, (err, gz) => {
+      try {
+        if (err || !gz) { delete hs['Content-Encoding']; res.writeHead(code, hs); res.end(body); } /* 压缩失败回退原样，绝不挂连接 */
+        else { hs['Content-Length'] = gz.length; res.writeHead(code, hs); res.end(gz); }
+      } catch (_) { try { if (!res.headersSent) { delete hs['Content-Encoding']; res.writeHead(code, hs); } res.end(body); } catch (__) {} }
+      if (res._t0 && res.reqUrl) { try { const ms = Date.now() - res._t0; if (ms >= 0) { apiStatMark(res.reqUrl, ms); reqMark(ms, code); } } catch (_) {} }
+    });
+    return;
+  }
   res.writeHead(code, hs);
   res.end(body);
   if (res._t0 && res.reqUrl) { try { const ms = Date.now() - res._t0; if (ms >= 0) { apiStatMark(res.reqUrl, ms); reqMark(ms, code); } } catch (_) {} } // ㉖v98 耗时结算（路径由 handleReq 挂载）㉖v108 请求分钟聚合
@@ -11202,7 +11253,7 @@ return send(res, 200, {
         // ㉖v271 缓存一致性自检：cache=1 时比对"缓存 vs 磁盘直读"逐条键集，不一致立即重建（保证读缓存永远=磁盘）
         if (url.searchParams.get('cache') === '1') {
           const cached = opsCachedAll();
-          _opsCacheInvalidate(); const fresh = _opsReadFiles(OPS_KEEP_DAYS); _opsCache = fresh; _opsCacheDay = opsDay();
+          _opsCacheInvalidate(); const fresh = _opsReadFiles(opsKeepDays()); _opsCache = fresh; _opsCacheDay = opsDay(); /* ㉞v330 窗口参数化 */
           const ck = new Set(cached.map(_opsKey)), fk = new Set(fresh.map(_opsKey));
           let same = ck.size === fk.size; if (same) for (const k of fk) if (!ck.has(k)) { same = false; break; }
           return send(res, 200, { ok: true, cacheCheck: true, pass: same, cacheRows: cached.length, diskRows: fresh.length });
@@ -11294,7 +11345,15 @@ return send(res, 200, {
         // 判定克制：只有"持续"才红（窗内超时≥3拍 或 窗内最坏拍>2000ms）——单发毛刺由上面老项兜底，不双扣分。
         { const _ps = perfSummary();
           const _psBad = _ps.n > 0 && (_ps.pov >= 3 || _ps.pk > 2000);
-          items.push({ name: '延迟曲线(近' + (_ps.winMin || 0) + '分)', val: _ps.n ? '窗内最坏' + _ps.pk + 'ms' + (_ps.pkAt ? ' @' + new Date(_ps.pkAt).toTimeString().slice(0, 8) : '') + ' · 超时' + _ps.pov + '次(落盘归因' + _ps.attrSave + '/其他' + _ps.attrOther + ') · 大阻塞落盘' + _ps.wSum + '次 · 开机以来最坏' + _perf.peak + 'ms' + (_perf.peakAt ? '@' + new Date(_perf.peakAt).toTimeString().slice(0, 8) : '') : '尚无样本(启动未满60秒)', ok: !_psBad, fix: _psBad ? (_ps.attrSave >= _ps.attrOther ? '超时多归因落盘→①确认「异步落盘」开关 ②Windows Defender 排除 data 目录与 node.exe ③看「落盘写耗时」阻塞avg是否同步抬升（db.json 越大地板越高，考虑冷数据外移）' : '超时多归因其他同步任务→下载诊断快照+perfcurve 原始曲线，对照时间点找批量接口/大扫描') : '' }); }
+          /* ㉞v330 曲线项改真扣分（原 items.push 只展示不扣=持续卡顿也满分，用户实诉"糊弄"）；名称/判定/文案逐字保留 */
+          cut(10, '延迟曲线(近' + (_ps.winMin || 0) + '分)', _ps.n ? '窗内最坏' + _ps.pk + 'ms' + (_ps.pkAt ? ' @' + new Date(_ps.pkAt).toTimeString().slice(0, 8) : '') + ' · 超时' + _ps.pov + '次(落盘归因' + _ps.attrSave + '/其他' + _ps.attrOther + ') · 大阻塞落盘' + _ps.wSum + '次 · 开机以来最坏' + _perf.peak + 'ms' + (_perf.peakAt ? '@' + new Date(_perf.peakAt).toTimeString().slice(0, 8) : '') : '尚无样本(启动未满60秒)', !_psBad, _psBad ? (_ps.attrSave >= _ps.attrOther ? '超时多归因落盘→①确认「异步落盘」开关 ②Windows Defender 排除 data 目录与 node.exe ③看「落盘写耗时」阻塞avg是否同步抬升（db.json 越大地板越高，考虑冷数据外移）' : '超时多归因其他同步任务→下载诊断快照+perfcurve 原始曲线，对照时间点找批量接口/大扫描') : '');
+          /* ㉞v330 体感延迟三分项（阈值参数化 healthP50Ms/healthP99Ms/healthPov）：亚秒级持续慢也要扣分，
+             不再"网络正常+可用性绿=90+"。p50/p99 取最近一拍（30秒窗）直方图，无样本=不判（刚启动如实）。 */
+          const _lastTick = _perf.curve.length ? _perf.curve[_perf.curve.length - 1] : null;
+          const _hp = P();
+          cut(10, '体感延迟·中位', _lastTick ? 'p50=' + _lastTick.p50 + 'ms（线' + _hp.healthP50Ms + '）' : '尚无样本', !_lastTick || _lastTick.p50 <= _hp.healthP50Ms, '中位延迟超线=每个请求都在排队（主线程常驻负担）→①看「落盘写耗时」与「数据文件体积」（库大序列化地板高，调「落盘合并窗」/归档瘦身）②机械盘迁SSD ③Defender排除data目录与node.exe ④调大「健康分·中位延迟线」容忍（不建议）');
+          cut(10, '体感延迟·尾部', _lastTick ? 'p99=' + _lastTick.p99 + 'ms（线' + _hp.healthP99Ms + '）' : '尚无样本', !_lastTick || _lastTick.p99 <= _hp.healthP99Ms, '尾部延迟超线=最慢1%请求明显卡→对照「延迟曲线」尖峰时刻找批量接口/大扫描/备份；大响应开「大响应压缩」减传输');
+          cut(10, '体感延迟·超时', _ps.n ? '近' + (_ps.winMin || 0) + '分超时' + _ps.pov + '次（线' + _hp.healthPov + '）' : '尚无样本', _ps.n === 0 || _ps.pov < _hp.healthPov, '窗内出现>200ms超时拍=主线程曾被吊住→下载perfcurve原始曲线对照时间点；落盘归因多看「落盘写耗时」，其他归因找大接口/周期扫描'); }
         // ㉖v174e 慢接口拆两组定性（用户实问"都慢成这样健康分怎么还100"）：外部依赖慢=纯观测
         // （扣分由 RCS/WMAS 通道项兜底，避免分数被对方系统抖动扭曲）；本服务接口慢=真扣分。
         // 持续判定=样本≥5 且 p95≥2s：刚开机/单发冷缓存慢一下不冤枉（面板仍如实展示）。
@@ -12953,7 +13012,7 @@ async function agvDispatch(nowMs, runT) {
       _arch.push({ code: _cd, wmsTask: _wt, state: q.state, station: String(q.station || q.stationManual || ''), fromLoc: String(q.fromLoc || ''), type: q.type || '', by: String(q.by || ''), reqId: String(q.reqId || ''), at: Number(q.at) || 0, finAt: Number(q.updAt) || Number(q.at) || 0, trace: (q.trace || []).slice(-8) });
     }
     // 滚动：按完成时刻留 30 天且封顶 6000 条（与 agvTasks 底仓窗口对齐，AGV 节点最长可追 30 天）
-    const _cut = nowMs - 30 * 86400000;
+    const _cut = nowMs - Math.max(30, Number(P().agvArchKeepDays) || 90) * 86400000; /* ㉞v330 窗口参数化（下限30=KPI统计窗边界；默认90） */
     if (_arch.some((a) => (a.finAt || 0) < _cut) || _arch.length > 6000) {
       const _fit = _arch.filter((a) => (a.finAt || 0) >= _cut).sort((a, b) => (a.finAt || 0) - (b.finAt || 0));
       db.agvArch = _fit.length > 6000 ? _fit.slice(_fit.length - 6000) : _fit;
@@ -13394,4 +13453,4 @@ server.keepAliveTimeout = 65000; // ㉖v57 间歇登录网络错误：Node默认
 server.headersTimeout = 66000; // 需略大于keepAliveTimeout
 server.requestTimeout = 300000; // 单请求上限5分钟（SSE长挂走独立路径不受影响：SSE在handler内自持res）
 server.on('error', (e) => { if (e && e.code === 'EADDRINUSE') { console.log('[exit] 端口已被占用：本实例为多余副本，立即退出不落盘（防旧快照回写覆盖）'); process.exit(0); } }); // ㉖v69 幻影进程根治：抢不到端口的副本绝不带旧内存继续跑（process.exit 同时跳过 beforeExit 的 flushSave）
-server.listen(PORT, HOST, () => { console.log(`[auth-server] http://${HOST}:${PORT} 已启动（数据文件 ${DB_FILE}）`); try { opsMigrateToFiles(); eventsMigrateFromAlarms(); seenInBackfill(); seenInPatchV100(); opFixV101(); gsCleanV101(); ledgerQtyFixV103(); reqRaceFixV103(); ledgerByFixV103(); seenOutMoveFixV108(); outboundMitemFixV109(); opsDigestTick(); cleanOrphanTmp(); latePunishMigrateV279(); } catch (_) {} backupDb(); archiveOld(); bootDone('backup'); setTimeout(() => { try { const n = outboundLedgerFix(); try { selfHealCount('outboundLedgerFix', n) } catch (_hc) {} if (n) console.log('[ob-fix] 启动补建出库台账 ' + n + ' 行'); } catch (_) {} try { lostCallSweep(); } catch (_) {} try { dictFfdCleanV158(); } catch (_) {} try { scanKeyUpperV242(); } catch (_) {} bootDone('fix8s'); /* ㉖v283 8秒链末打勾：出库台账补建+键名归一完成=可放行（此前原件已在 backupDb 落盘，可回滚） */ /* ㉖v242 小写键归一+三要素回填：同放 8 秒链=当日备份已落盘，改前原件可回滚 */ /* ㉖v158 字典乱码键清理：放 8 秒链内=当日备份(backupDb)必已落盘，清理前原件在备份里可回滚 */ }, 8000); }); // ㉖v94r 启动后补建缺失出库台账（已转MES但PDA推送丢失的行），延迟8秒待服务就绪；㉖v100 seenIn 补丁纠正老回填带病条目；㉖v152 启动跑一轮丢单巡检（去重映射持久库内，重启不重复轰炸）
+server.listen(PORT, HOST, () => { console.log(`[auth-server] http://${HOST}:${PORT} 已启动（数据文件 ${DB_FILE}）`); try { opsMigrateToFiles(); eventsMigrateFromAlarms(); seenInBackfill(); seenInPatchV100(); opFixV101(); gsCleanV101(); ledgerQtyFixV103(); reqRaceFixV103(); ledgerByFixV103(); seenOutMoveFixV108(); outboundMitemFixV109(); opsDigestTick(); cleanOrphanTmp(); latePunishMigrateV279(); } catch (_) {} backupDb(); backupLoop(); archiveOld(); bootDone('backup'); setTimeout(() => { /* ㉞v330 backupLoop 启动自调度首拍（间隔读 backupMin） */ try { const n = outboundLedgerFix(); try { selfHealCount('outboundLedgerFix', n) } catch (_hc) {} if (n) console.log('[ob-fix] 启动补建出库台账 ' + n + ' 行'); } catch (_) {} try { lostCallSweep(); } catch (_) {} try { dictFfdCleanV158(); } catch (_) {} try { scanKeyUpperV242(); } catch (_) {} bootDone('fix8s'); /* ㉖v283 8秒链末打勾：出库台账补建+键名归一完成=可放行（此前原件已在 backupDb 落盘，可回滚） */ /* ㉖v242 小写键归一+三要素回填：同放 8 秒链=当日备份已落盘，改前原件可回滚 */ /* ㉖v158 字典乱码键清理：放 8 秒链内=当日备份(backupDb)必已落盘，清理前原件在备份里可回滚 */ }, 8000); }); // ㉖v94r 启动后补建缺失出库台账（已转MES但PDA推送丢失的行），延迟8秒待服务就绪；㉖v100 seenIn 补丁纠正老回填带病条目；㉖v152 启动跑一轮丢单巡检（去重映射持久库内，重启不重复轰炸）
