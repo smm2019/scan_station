@@ -57,8 +57,18 @@ const PASS_MARK_RE = /(通过|PASS|全绿|✅)/;
 function killTree(pid) {
   if (!pid) return;
   try {
-    if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000 });
-    else process.kill(-pid, 'SIGKILL'); // detached 进程组
+    if (process.platform === 'win32') {
+      // ㉖v332 双保险：taskkill /T 对经代理壳（agent_host 转launch）的孙进程可能杀不净（12-17 实测
+      // 门禁超时后 server 仍监听端口）。补一遍按 ParentProcessId 链自行遍历、逐 PID 强杀。
+      cp.spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 8000 });
+      try {
+        const r = cp.spawnSync('powershell.exe', ['-NoProfile', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress'], { timeout: 15000, encoding: 'utf8', maxBuffer: 32e6 });
+        const arr = JSON.parse(r.stdout || '[]'); const list = Array.isArray(arr) ? arr : [arr];
+        const kids = {}; list.forEach((p) => { (kids[p.ParentProcessId] = kids[p.ParentProcessId] || []).push(p.ProcessId); });
+        const doomed = []; const walk = (x) => { (kids[x] || []).forEach((c) => { doomed.push(c); walk(c); }); }; walk(Number(pid));
+        doomed.reverse().forEach((c) => { try { cp.spawnSync('taskkill', ['/PID', String(c), '/F'], { timeout: 5000 }); } catch (_) {} });
+      } catch (_) {}
+    } else process.kill(-pid, 'SIGKILL'); // detached 进程组
   } catch (_) { try { process.kill(pid, 'SIGKILL'); } catch (__) {} }
 }
 
@@ -87,6 +97,18 @@ function runOne(file) {
     child.stdout.on('data', (d) => { out += d; if (out.length > 8e6) out = out.slice(-4e6); });
     child.stderr.on('data', (d) => { out += d; if (out.length > 8e6) out = out.slice(-4e6); });
     child.on('error', (e) => { out += '\nSPAWN_ERROR ' + e.message; finish(-1); });
+    // ㉖v332 以 exit 为准而非 close：Windows 下 taskkill 杀不净经代理壳启动的孙进程 server，
+    // 残留孙进程持有 stdout 管道 → close 永不触发 → 断言全绿的套件被误判 TIMEOUT（12-17 实测
+    // ntpl 直跑 24/24 PASS 而门禁 180s/420s 双超时）。exit 后宽限 2s 收管道尾输出，再主动销毁
+    // 管道并回收已退出的子进程句柄，残留 server 由超时兜底/人工清场，不再拖死判定。
+    child.on('exit', (c) => {
+      setTimeout(() => {
+        killTree(child.pid); // ㉖v332 正常退出也扫尾：套件 srv.kill 在 Windows 只杀壳，孙进程 server 由这里带走
+        try { child.stdout.destroy(); } catch (_) {}
+        try { child.stderr.destroy(); } catch (_) {}
+        finish(c === null ? -1 : c);
+      }, 2000);
+    });
     child.on('close', (c) => finish(c === null ? -1 : c));
   });
 }

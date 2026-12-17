@@ -2719,7 +2719,12 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                                 const Color(0xFFC62828));
                                           }
                                           submitting = false;
-                                          setS(() {});
+                                          // ㉖v332 双守卫（同 rebuild）：分享到微信/文案核算都是异步等待，
+                                          // 期间用户关面板（下滑/返回/点关闭）StatefulBuilder 已销毁，
+                                          // 旧版裸 setS 即 Null check 空崩（12-17 PDA-75948 五条实锤，
+                                          // 栈帧 2465/2447=旧构建此处两连击的第二处）
+                                          if (sheetAlive && c2.mounted)
+                                            setS(() {});
                                         },
                                   icon: submitting
                                       ? const SizedBox(

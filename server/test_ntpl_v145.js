@@ -68,16 +68,19 @@ function mkDoc(rows, box, selVal, sharedChecked) {
     chkT('A2 带 id 原地编辑生效（改名/行数/共享）', a2.json.ok === true && g1.name === '总装线日常料v2' && g1.items.length === 1 && g1.shared === false, JSON.stringify([g1.name, g1.items.length, g1.shared]));
     // ===== B组 nTplSave 收集逻辑（vm 沙箱） =====
     {
-      const fns = ['nTplSave', 'nTplLoad', 'nTplPreload'].map(grabFn);
-      chkT('B0 三函数源码可抽取', fns.every(Boolean), '');
-      const calls = []; let promptAns = '夜班线模板', rows, box, selVal, sharedC, apiLog = [], tLog = [];
+      const fns = ['nTplSave', 'nTplLoad', 'nTplPreload', '_nTplLoadOne', 'nTplMultiGo'].map(grabFn);
+      chkT('B0 五函数源码可抽取（㉖v332 含多选核心）', fns.every(Boolean), '');
+      const calls = []; let promptAns = '夜班线模板', rows, box, selVal, sharedC, apiLog = [], tLog = [], chkRows = [], shortCalls = [], closed = 0;
       const ctx = vm.createContext({
-        document: { getElementById: (id) => id === 'ntpl_sel' ? { value: selVal } : id === 'ntpl_sh' ? { checked: sharedC } : id === 'nitems' ? box : null, querySelectorAll: (s) => s === '#nitems .nrow' ? rows : [] },
+        document: { getElementById: (id) => id === 'ntpl_sel' ? { value: selVal } : id === 'ntpl_sh' ? { checked: sharedC } : id === 'nitems' ? box : null, querySelectorAll: (s) => s === '#nitems .nrow' ? rows : s === '.nmChk:checked' ? chkRows : [] },
+        $: (s) => s === '#mask2' ? { classList: { add: () => { closed++; } } } : null,
+        dictLoad: async () => ctx.window._dictCache || [],
+        _tplShortCore: (m, r, o) => shortCalls.push({ miss: m.map((i) => i.partNo), recv: r.map((i) => i.partNo), float: !!o.float, title: o.title }),
         prompt: () => promptAns, api: (p, o) => { apiLog.push([p, (o && o.method) || 'GET', o && o.body]); return Promise.resolve({ ok: true, id: 'rt_x', list: [] }); },
         T: (m) => tLog.push(m), _esc: (s) => String(s), window: { _nrowTpl: () => '<div></div>' }, nTplPreload: () => {}, nrowHint: () => {},
         Number, String, JSON, Object, Array, Promise, RegExp, Math, console,
       });
-      vm.runInContext(fns[0] + ';' + fns[1] + ';' + fns[2] + ';globalThis.__save=nTplSave;globalThis.__load=nTplLoad;', ctx);
+      vm.runInContext(fns[0] + ';' + fns[1] + ';' + fns[2] + ';' + fns[3] + ';' + fns[4] + ';globalThis.__save=nTplSave;globalThis.__load=nTplLoad;globalThis.__multi=nTplMultiGo;', ctx);
       rows = [mkRow('88a145001', '面板', '3'), mkRow('', '', '5'), mkRow('88a145002', '支架', '0'), mkRow('88a145003', '支架2', '2')];
       sharedC = true;
       await vm.runInContext('__save()', ctx);
@@ -113,11 +116,26 @@ function mkDoc(rows, box, selVal, sharedChecked) {
       chk('C4a 二次载入叠加：P1手填1框保留、P2跳过不覆盖、P3追加', [box._rows.length, box._rows[0].querySelector('.npn').value, box._rows[0].querySelector('.nqty').value, box._rows[2].querySelector('.npn').value, box._rows[2].querySelector('.nqty').placeholder], [3, 'P1', '1', 'P3', '模板2框']);
       chkT('C4b 提示含叠加与保留语义', tLog.some((m) => /叠加/.test(m) && /保留原行/.test(m)), tLog.join('|').slice(0, 120));
       chk('C4c 两次载入各上报 use', apiLog.filter((a) => /\/use$/.test(a[0])).map((a) => a[0]), ['/api/req-templates/rt_a/use', '/api/req-templates/rt_b/use']);
+      // ===== C5 ㉖v332 多选一次载入：跨模板叠加+零件去重+缺料汇总只弹一次（float 浮层不灭填单现场） =====
+      tLog = []; apiLog = []; shortCalls = []; closed = 0;
+      ctx.window._dictCache = [{ pn: 'P1', nm: '件一', boxes: 5, recvBoxes: 0, perBoxQty: 10 }, { pn: 'P2', nm: '件二', boxes: 0, recvBoxes: 0, perBoxQty: 10 }, { pn: 'P3', nm: '件三', boxes: 3, recvBoxes: 3, perBoxQty: 10 }];
+      ctx.window._nTpls = [
+        { id: 'rt_a', name: '模板A', items: [{ partNo: 'P1', itemName: '件一', qty: 4 }, { partNo: 'P2', itemName: '件二', qty: 1 }] },
+        { id: 'rt_b', name: '模板B', items: [{ partNo: 'P2', itemName: '件二', qty: 9 }, { partNo: 'P3', itemName: '件三', qty: 2 }] },
+      ];
+      chkRows = [{ dataset: { id: 'rt_a' } }, { dataset: { id: 'rt_b' } }];
+      box = mkBox();
+      await vm.runInContext('__multi()', ctx);
+      chk('C5a 一次载入两模板：P1/P2/P3 各一行、P2 跨模板去重不重复', [box._rows.length, box._rows.map((r) => r.querySelector('.npn').value)], [3, ['P1', 'P2', 'P3']]);
+      chkT('C5b 缺料汇总只弹一次：P2 缺料、P3 仅一楼催转入、float 浮层', shortCalls.length === 1 && JSON.stringify(shortCalls[0].miss) === '["P2"]' && JSON.stringify(shortCalls[0].recv) === '["P3"]' && shortCalls[0].float === true, JSON.stringify(shortCalls).slice(0, 160));
+      chkT('C5c 汇总 toast 含叠加语义、先关浮层再载入', tLog.some((m) => /叠加/.test(m) && /一次载入 2 个模板/.test(m)) && closed === 1, tLog.join('|').slice(0, 120));
+      chk('C5d 每模板各上报一次 use', apiLog.filter((a) => /\/use$/.test(a[0])).map((a) => a[0]), ['/api/req-templates/rt_a/use', '/api/req-templates/rt_b/use']);
     }
     // ===== D组 弹窗接线锚点 =====
     chkT('D1 工具条四件在位（下拉/载入/存为/共享）', html.includes('id="ntpl_sel"') && html.includes('onclick="nTplLoad()"') && html.includes('onclick="nTplSave()"') && html.includes('id="ntpl_sh"'), '');
     chkT('D2 弹窗打开即预取模板列表', /nTplPreload\(\); \/\/ ㉖v145 预取产线模板列表/.test(html), '');
     chkT('D3 载入行后触发换算提示 nrowHint', html.includes('nrowHint(r.querySelector') || /try\{nrowHint\(r\.querySelector\('\.nqty'\)\)\}catch/.test(html), '');
+    chkT('D4 ㉖v332 多选接线：按钮/勾选浮层/一次载入/汇总核心', html.includes('onclick="nTplMultiDlg()"') && html.includes('class="nmChk"') && html.includes('nTplMultiPaint()') && html.includes('_tplShortCore(miss,recvOnly,{byPn,src,title:') , '');
     const uncaught = log.join('').split('\n').filter((s) => /uncaught|referenceerror|typeerror/i.test(s));
     chkT('Z 服务日志无未捕获异常', uncaught.length === 0, uncaught.join('\n').slice(0, 200));
   } catch (e) { console.log(e.stack); chkT('X 异常 ' + e.message, false); }

@@ -2052,6 +2052,10 @@ class PrefsSync {
       }
       if (pv["voice"] != null)
         await sp.setBool("remind_voice_scan", pv["voice"] != false);
+      // ㉖v332 语音通知回写（服务端未知键兜底可能下发字符串'true'，两种形态都认）
+      if (pv["voiceNotify"] != null)
+        await sp.setBool("remind_voice_notify",
+            pv["voiceNotify"] == true || pv["voiceNotify"].toString() == 'true');
       // 第3档 PDA个性化三项回写
       if (pv["pd_font"] != null)
         await sp.setString(
@@ -2124,6 +2128,8 @@ class PrefsSync {
         },
         "rate": sp.getDouble("remind_speech_rate") ?? 0.55,
         "voice": sp.getBool("remind_voice_scan") ?? true,
+        "voiceNotify":
+            sp.getBool("remind_voice_notify") ?? false, // ㉖v332 语音通知开关上云（默认关）
         // 第3档 PDA个性化三项上推
         "pd_font": sp.getString("pd_font") ?? "std",
         "pd_focus": sp.getBool("pd_focus") ?? true,

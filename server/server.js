@@ -9463,6 +9463,7 @@ return send(res, 200, {
         if (b.work !== undefined) mine.work = { v: Number(b.work) === 1 ? 1 : 0, at: Date.now() }; // ㉖B14 PDA工作模式上云（0=AGV站台 1=人工地面）
         if (b.rate !== undefined) { const rr = Number(b.rate); if (Number.isFinite(rr)) mine.rate = { v: Math.min(0.9, Math.max(0.3, rr)), at: Date.now() }; } // ㉖B14 播报语速上云
         if (b.voice !== undefined) mine.voice = { v: b.voice !== false, at: Date.now() }; // ㉖B14 扫码播报开关上云
+        if (b.voiceNotify !== undefined) mine.voiceNotify = { v: b.voiceNotify === true, at: Date.now() }; // ㉖v332 语音通知开关上云（默认关）
         // ㉖第3档 PDA个性化三项：字号档位/扫码自动聚焦/领料默认值(指定仓管/框型/日期偏移)
         if (b.pd_font !== undefined) mine.pd_font = { v: ['std', 'lg', 'xl'].includes(String(b.pd_font)) ? String(b.pd_font) : 'std', at: Date.now() };
         if (b.pd_focus !== undefined) mine.pd_focus = { v: b.pd_focus !== false, at: Date.now() };

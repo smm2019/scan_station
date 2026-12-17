@@ -422,11 +422,10 @@ class VoicePack {
   static const _flagKokoro = 'vp_dis_kokoro'; // Kokoro独立崩溃禁用位（崩只回退Kokoro，不牵连默认）
   static const _sentFile = '.vp_trying'; // 哨兵前缀：合成中崩溃则残留，后缀带音色id
 
-  /// 可选音色档位（供设置页下拉）；id 后缀数字=Kokoro内置说话人编号，piper 无 sid
+  /// ㉖v332 音色只保留默认（用户拍板）：Kokoro 档位下架（合成慢、弱机崩溃源），
+  /// 已选 Kokoro 的老设备由 voiceId() 自动回退默认并清理其模型目录；底层多音色机制保留不拆。
   static const voices = <Map<String, String>>[
-    {'id': 'piper', 'name': '当前女声·标准（默认）'},
-    {'id': 'kokoro0', 'name': 'Kokoro 自然女声'},
-    {'id': 'kokoro3', 'name': 'Kokoro 温柔女声'},
+    {'id': 'piper', 'name': '标准女声（默认）'},
   ];
   static String voiceName(String id) =>
       voices.firstWhere((v) => v['id'] == id, orElse: () => voices.first)['name']!;
@@ -440,7 +439,21 @@ class VoicePack {
 
   static Future<String> voiceId() async {
     final sp = await SharedPreferences.getInstance();
-    return sp.getString(_voiceKey) ?? 'piper';
+    final v = sp.getString(_voiceKey) ?? 'piper';
+    // ㉖v332 只保留默认音色：老设备曾选 Kokoro 的一律回退 piper 并清理其模型目录
+    // （约178MB，合成慢/弱机崩溃源；异步清理不阻塞播报，失败静默下次启动再清）
+    if (isKokoro(v)) {
+      await sp.setString(_voiceKey, 'piper');
+      unawaited(() async {
+        try {
+          final b = await getApplicationDocumentsDirectory();
+          final d = Directory('${b.path}/$_dirKokoro');
+          if (d.existsSync()) d.deleteSync(recursive: true);
+        } catch (_) {}
+      }());
+      return 'piper';
+    }
+    return v;
   }
 
   /// 切换音色：持久化并丢弃当前引擎实例（下次播报按新音色重建）
@@ -511,7 +524,7 @@ class VoicePack {
         if (isKokoro(sp.getString(_voiceKey) ?? 'piper')) {
           await sp.setString(_voiceKey, 'piper');
         }
-        LocalLog.op('音色已回退', 'Kokoro 音色上次导致异常退出，已自动切回默认女声并停用 Kokoro（可在设置页重新启用）');
+        LocalLog.op('音色已回退', 'Kokoro 音色上次导致异常退出，已切回默认女声（该音色已下架，模型目录将自动清理）');
       }
       if (piperCrashed && sp.getBool(_flagPiper) != true) {
         await sp.setBool(_flagPiper, true);
@@ -802,6 +815,7 @@ class VoicePack {
 /// 提醒开关与语速持久化
 class RemindPrefs {
   static const _kVoice = 'remind_voice_scan'; // 扫码语音播报
+  static const _kVoiceNotify = 'remind_voice_notify'; // ㉖v332 语音通知：弹横幅档消息到达时朗读标题+正文（默认关）
   static const _kRate = 'remind_speech_rate'; // 语速
   static const _kNew = 'remind_req_new'; // 待接单
   static const _kUrge = 'remind_req_urge'; // 催单
@@ -876,12 +890,19 @@ class RemindPrefs {
     return sp.getBool(key) ?? true;
   }
 
+  /// ㉖v332 语音通知开关（默认关：朗读会打扰，用户显式开启才生效）
+  static Future<bool> voiceNotifyOn() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getBool(_kVoiceNotify) ?? false;
+  }
+
   static Future<void> setEnabled(String key, bool v) async {
     final sp = await SharedPreferences.getInstance();
     await sp.setBool(key, v);
   }
 
   static const kVoice = _kVoice;
+  static const kVoiceNotify = _kVoiceNotify; // ㉖v332 语音通知开关
   static const kNew = _kNew;
   static const kUrge = _kUrge;
   static const kArrive = _kArrive;
