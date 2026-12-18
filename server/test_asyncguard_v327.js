@@ -14,9 +14,12 @@ const chk = (n, c, x) => { t++; if (!c) { f++; console.log('FAIL! [' + n + '] ' 
 // ===== A 播放串行队列与异步守卫（notify_service）=====
 chk('A1 串行队列助手在位（链只排队不传错）', ns.includes('Future<T> _audioSerial<T>(Future<T> Function() fn)') && /_audioChain = run\.then<void>\(\(_\) \{\}, onError: \(Object _\) \{\}\)/.test(ns), '');
 chk('A2 音频异常留痕助手在位', /void _audioErr\(Object e\)/.test(ns) && /LocalLog\.err\('音频', e, StackTrace\.current\)/.test(ns), '');
-const digAt = ns.indexOf('final p = _digPlayer ??= AudioPlayer();');
+// ㉖v335 锚随根因修复升级：拼播改常驻工厂 _newDigPlayer()+ReleaseMode.stop——旧 release 播完即释放
+// 原生播放器、下次 stop 必报 -38（12-18 PDA-17977 实锤），串行队列消不了释放态。队列/守卫语义不变，锁新形态。
+const digAt = ns.indexOf('final p = _digPlayer ??= _newDigPlayer();');
 const digSeg = ns.slice(digAt, digAt + 900);
-chk('A3 拼播三步入串行队列', digAt > 0 && digSeg.includes('await _audioSerial(() async {') && digSeg.includes('p.stop().catchError') && digSeg.includes('p.setReleaseMode(ReleaseMode.release).catchError') && digSeg.includes('p.play(DeviceFileSource(wav)).catchError'), '');
+chk('A3 拼播三步入串行队列（v335 常驻stop模式）', digAt > 0 && digSeg.includes('await _audioSerial(() async {') && digSeg.includes('p.stop().catchError') && digSeg.includes('p.setReleaseMode(ReleaseMode.stop).catchError') && digSeg.includes('p.play(DeviceFileSource(wav)).catchError'), '');
+chk('A3b 拼播不得回退 release 模式（-38 根因防回退）', !ns.includes('p.setReleaseMode(ReleaseMode.release)'), '');
 chk('A4 拼播 setReleaseMode 不再裸奔（旧逃逸源）', !/await p\.setReleaseMode\(ReleaseMode\.release\);\s*\n\s*unawaited/.test(ns), '');
 const vpAt = ns.indexOf('static Future<bool> speak(String text)');
 const vpSeg = ns.slice(vpAt, ns.indexOf('static void stop()', vpAt));
@@ -45,7 +48,8 @@ chk('B6 在途任务兜底接收者', sh.includes('loadTask.catchError((Object _
 chk('B7 预览异步链存活检查+错误接收者', sh.includes('if (sheetAlive && pvSeq == mySeq) preview = t;') && sh.includes("LocalLog.err('缺料分享预览'"), '');
 
 // ===== C 全局兜底（main）=====
-chk('C1 根zone兜底包住启动（初始化段异常有接收者）', /await runZonedGuarded\(\(\) async \{\s*\n\s*await _boot\(\);/.test(mn) && mn.includes("LocalLog.err('未捕获zone', e, s);"), '');
+// ㉖v335 zone 兜底与 onError 同口径音频归类：旧版先记「未捕获zone」再交 onError 记「音频」=同错双报，锚升级锁三元形态
+chk('C1 根zone兜底包住启动（初始化段异常有接收者+音频归类）', /await runZonedGuarded\(\(\) async \{\s*\n\s*await _boot\(\);/.test(mn) && /\? '音频'\s*\n\s*: '未捕获zone',/.test(mn), '');
 chk('C2 zone回调空安全转交Flutter默认处理', mn.includes('WidgetsBinding.instance.platformDispatcher.onError?.call(e, s);'), '');
 chk('C3 全局钩子音频类分流留痕（不混通用未捕获刷屏）', mn.includes("es.contains('AndroidAudioError') || es.contains('MEDIA_ERROR')") && /\? '音频'\s*\n\s*: '未捕获'/.test(mn), '');
 chk('C4 全局钩子仍返回已处理（App不闪退语义不变）', /\? '音频'\s*\n\s*: '未捕获',\s*\n\s*e,\s*\n\s*s\);\s*\n\s*return true;\s*\n\s*\};/.test(mn), '');
