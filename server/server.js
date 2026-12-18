@@ -9763,9 +9763,11 @@ return send(res, 200, {
         if (!stn.includes('-CK-') && !stn.includes('-RK-')) return send(res, 400, { ok: false, msg: '站台编码无效' });
         db.rcsStations = db.rcsStations || {}; db.rcsCleared = db.rcsCleared || {}; db.rcsManual = db.rcsManual || {};
         if (state === '有货') {
-          db.rcsStations[stn] = { station: stn, state: '有货', label: '人工占用', manual: true, ts: Date.now(), since: '' };
+          const _oldC = ((db.rcsStations || {})[stn] || {}).codes || []; // ㊱v334 人工占用保留原快照框码：旧版无码覆盖+锁台30分钟→检验/盘点唯一到台证据被抹掉（12-18 N26L120120 卡"下架途中"实锤）；占用锁语义不变，只保证据不断
+          db.rcsStations[stn] = { station: stn, state: '有货', label: '人工占用', manual: true, codes: _oldC.slice(), ts: Date.now(), since: '' };
           delete db.rcsCleared[stn];
           db.rcsManual[stn] = Date.now();
+          pushOps(u, '站台人工占用', stn, '标记有货（占用锁生效，系统不覆盖）'); // ㊱v334 补审计：旧版无留痕，事后查不到是谁点的
           save();
           return send(res, 200, { ok: true, msg: stn + ' 已标记有货（30分钟内不被系统覆盖）' });
         }
@@ -9773,6 +9775,7 @@ return send(res, 200, {
         delete db.rcsManual[stn];
         db.rcsCleared[stn] = Date.now();
         for (const [k, t0] of Object.entries(db.rcsCleared)) { if (Date.now() - t0 > 8 * 3600 * 1000) delete db.rcsCleared[k]; }
+        pushOps(u, '站台人工清台', stn, '清台（到站证据同被压制，货未离台勿点）'); // ㊱v334 补审计
         save();
         return send(res, 200, { ok: true, msg: stn + ' 已清台' });
       }
@@ -11868,7 +11871,26 @@ function reqRaceFixV103() {
     try { selfHealCount('reqRaceFixV103', n) } catch (_hc) {}
   } catch (_) {}
 }
-// ㉖④ 检验工单状态机推进：toStation→atStation（站台快照出现本框标签）；returning→done（归位后该框回到原货位=账本命中）；waitReturn→returned（该框经出库通道出账）
+// ㊱v334 检验/盘点到台沉淀旁证：工单旧判据只认"站台快照出现本框标签"，快照没抓到就永卡"下架途中"。
+// 实锤 12-18 N26L120120@CK-09：任务 0099 已终态送达（沉淀 sp/ep 全吻合），随后有人点"人工占用/标记有货"
+// （无框码+30分钟锁台）→快照证据被锁死，工单先假超时待核、再白等锁到期才自愈。出库队列早有同款旁证
+// （v69c），检验/盘点当年被排除在外——此处补齐，四守卫与 v69c/v102 逐条同口径：
+// ①方向 out ②起终点与工单全吻合（防他趟串单）③完成时刻≥下发-60s（时钟容差）④st!==2 取消终态不作送达证据。
+// 直查任务号优先（wmsTask/taskNo 与 RCS 调度号同域时命中），不中按 方向+起终点+时间窗 反查取最近。
+// 纯本地沉淀、零网络依赖：检验/盘点状态机独立成环，RCS 掉线期照样推进。返回完成时刻，无证据返回 0。
+function inspArriveSink(rec, legType) {
+  const tk = String(rec.taskNo || '');
+  const sp = String(rec.from || '').toUpperCase(), ep = String(rec.station || '').toUpperCase();
+  if (!sp || !ep) return 0;
+  const lo = (rec.at || 0) - 60000;
+  const fit = (t) => t && t.ck === 'out' && String(t.sp || '').toUpperCase() === sp && String(t.ep || '').toUpperCase() === ep && (t.fin || 0) >= lo && (t.st === undefined || t.st === 2);
+  const own = (db.agvTasks || {})[tk] || (db.agvTasks || {})[tk.toUpperCase()];
+  if (own && fit(own)) return own.fin || 0;
+  let fin = 0;
+  for (const t of Object.values(db.agvTasks || {})) { if (fit(t) && (t.fin || 0) > fin) fin = t.fin || 0; }
+  return fin;
+}
+// ㉖④ 检验工单状态机推进：toStation→atStation（站台快照出现本框标签，或㊱v334 沉淀旁证）；returning→done（归位后该框回到原货位=账本命中）；waitReturn→returned（该框经出库通道出账）
 function updateInspects(nowMs) {
   try {
     let dirty = false; const stn = db.rcsStations || {}; const led = db.ledger || [];
@@ -11889,9 +11911,10 @@ function updateInspects(nowMs) {
         if (!still) { q.state = 'returned'; q.doneAt = nowMs; dirty = true; db.users.filter((x) => x.id === q.uid && x.enabled).forEach((x) => notify(x.id, 'req_flow', '✅ 退货框 ' + q.code + ' 已出库出账，检验单闭环（原因：' + (q.retReason || '') + '）', '')); }
       } else if (q.state === 'toStation') {
         const s = stn[q.station];
-        if (s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) {
+        const _snkF = (!s || s.state !== '有货' || !(s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) ? inspArriveSink(q) : 0; // ㊱v334 快照没抓到到站→沉淀旁证兜底（人工占用锁台/快照滞后不再卡死）
+        if ((s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) || _snkF) {
           if (!inLedger(q.code)) { q.state = 'returned'; q.doneAt = nowMs; dirty = true; db.users.filter((x) => x.id === q.uid && x.enabled).forEach((x) => notify(x.id, 'req_flow', '✅ 检验框 ' + q.code + ' 已出库出账，检验单自动闭环（RCS 站台快照滞后，实际货已离库）', '')); } // ㉖v53 防误弹
-          else { q.state = 'atStation'; q.arriveAt = nowMs; dirty = true; const _it1 = (db.agvQueue || []).find((x) => x.inspId === q.id && x.type === 'insp'); db.users.filter((x) => (x.id === q.uid || x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'req_arrive', '🔎 检验框已到站台 ' + q.station + '（' + q.code + '），请核对并归位' + (_it1 && _it1.trace && _it1.trace.length ? ' ｜ 调度：' + _it1.trace[0] : ''), '')); }
+          else { q.state = 'atStation'; q.arriveAt = _snkF || nowMs; dirty = true; const _it1 = (db.agvQueue || []).find((x) => x.inspId === q.id && x.type === 'insp'); if (_snkF && _it1) (_it1.trace = _it1.trace || []).push('RCS沉淀旁证：搬运已完成，快照未抓到到站，按记录推进'); db.users.filter((x) => (x.id === q.uid || x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'req_arrive', '🔎 检验框已到站台 ' + q.station + '（' + q.code + '），请核对并归位' + (_it1 && _it1.trace && _it1.trace.length ? ' ｜ 调度：' + _it1.trace[0] : ''), '')); }
         }
         else { // ㉖v52 超时钟从"AGV 接令"起算：RCS 队列拥堵排了 25 分钟才派车，不该算工单超时（旧版从建单起算致假 stuck）
           const it = _qi('insp');
@@ -11916,11 +11939,12 @@ function updateInspects(nowMs) {
         if (!inLedger(q.code)) { q.state = 'returned'; q.doneAt = nowMs; dirty = true; db.users.filter((x) => x.id === q.uid && x.enabled).forEach((x) => notify(x.id, 'req_flow', '✅ 检验框 ' + q.code + ' 已出库/消位出账，归位单自动闭环（无需再归位）', '')); } // ㉖v108b 消位闭环：归位在途被消位=人为处理，短路防假 stuck
         else if (landed && back) { q.state = 'done'; q.doneAt = nowMs; dirty = true; db.users.filter((x) => (x.id === q.uid) && x.enabled).forEach((x) => notify(x.id, 'req_flow', '✅ 检验框 ' + q.code + ' 已归位回 ' + q.from, '')); }
         else if (nowMs - (q.retAt || 0) > 30 * 60000) { q.state = 'stuck'; q.err = '归位超30分钟未回原货位，请核查'; dirty = true; }
-      } else if (q.state === 'stuck' && !q.retAt) { // ㉖v52 下架腿假 stuck 自愈：误判后框其实送达了站台 → 自动纠正 atStation
+      } else if (q.state === 'stuck' && !q.retAt) { // ㉖v52 下架腿假 stuck 自愈：误判后框其实送达了站台 → 自动纠正 atStation（㊱v334 补沉淀旁证：快照被人工占用锁住时旧自愈永等不到）
         const s = stn[q.station];
-        if (s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) {
+        const _snkF2 = (!s || s.state !== '有货' || !(s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) ? inspArriveSink(q) : 0;
+        if ((s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) || _snkF2) {
           if (!inLedger(q.code)) { q.state = 'returned'; q.doneAt = nowMs; q.err = ''; dirty = true; db.users.filter((x) => x.id === q.uid && x.enabled).forEach((x) => notify(x.id, 'req_flow', '✅ 检验框 ' + q.code + ' 已出库出账，检验单自动闭环（RCS 站台快照滞后，实际货已离库）', '')); } // ㉖v53 防误弹
-          else { q.state = 'atStation'; q.arriveAt = nowMs; q.err = ''; dirty = true; const _it2 = (db.agvQueue || []).find((x) => x.inspId === q.id && x.type === 'insp'); db.users.filter((x) => (x.id === q.uid || x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'req_arrive', '🔎 检验框已到站台 ' + q.station + '（' + q.code + '），请核对并归位' + (_it2 && _it2.trace && _it2.trace.length ? ' ｜ 调度：' + _it2.trace[0] : ''), '')); }
+          else { q.state = 'atStation'; q.arriveAt = _snkF2 || nowMs; q.err = ''; dirty = true; const _it2 = (db.agvQueue || []).find((x) => x.inspId === q.id && x.type === 'insp'); if (_snkF2 && _it2) (_it2.trace = _it2.trace || []).push('RCS沉淀旁证：搬运已完成，快照未抓到到站，按记录推进'); db.users.filter((x) => (x.id === q.uid || x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'req_arrive', '🔎 检验框已到站台 ' + q.station + '（' + q.code + '），请核对并归位' + (_it2 && _it2.trace && _it2.trace.length ? ' ｜ 调度：' + _it2.trace[0] : ''), '')); }
         }
       } else if (q.state === 'stuck' && q.retAt) { // ㉖v52 归位慢超30分被误判 stuck 的框后来真放回了 → 自动纠正 done（队列完成项留存2小时内有效）
         const it = _qi('inspback');
@@ -12013,9 +12037,10 @@ async function updateCounts(nowMs) {
       else if ((q.state === 'scanned' || q.state === 'mismatch') && q.backQueued) { const it = _qi('countback'); if (it) { q.state = 'returning'; q.taskNo2 = it.wmsTask || ''; q.retAt = nowMs; q.backQueued = 0; dirty = true; } } // ㉖v204 mismatch 归位并入同一流转
       if (q.state === 'toStation') {
         const s = stn[q.station];
-        if (s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) {
+        const _snkC = (!s || s.state !== '有货' || !(s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) ? inspArriveSink(q) : 0; // ㊱v334 盘点同款沉淀旁证（与检验共用纯函数，四守卫同口径）
+        if ((s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) || _snkC) {
           if (!inLedger(q.code)) { q.state = 'canceled'; q.doneAt = nowMs; q.err = '框已不在账本（被出库/消位），盘点单闭环'; dirty = true; }
-          else { q.state = 'atStation'; q.arriveAt = nowMs; dirty = true; db.users.filter((x) => (x.id === q.uid || x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'req_arrive', '📦 盘点框已到站台 ' + q.station + '（' + q.code + '），请扫码核对', '')); }
+          else { q.state = 'atStation'; q.arriveAt = _snkC || nowMs; dirty = true; const _itc = (db.agvQueue || []).find((x) => x.countId === q.id && x.type === 'count'); if (_snkC && _itc) (_itc.trace = _itc.trace || []).push('RCS沉淀旁证：搬运已完成，快照未抓到到站，按记录推进'); db.users.filter((x) => (x.id === q.uid || x.role === 'warehouse' || x.role === 'admin') && x.enabled).forEach((x) => notify(x.id, 'req_arrive', '📦 盘点框已到站台 ' + q.station + '（' + q.code + '），请扫码核对', '')); }
         } else if (nowMs - (q.at || 0) > 30 * 60000) { q.state = 'stuck'; q.err = 'AGV 超30分钟未到站台，请核查车辆'; dirty = true; }
       } else if (q.state === 'atStation') {
         if (!inLedger(q.code)) { q.state = 'canceled'; q.doneAt = nowMs; q.err = '框已不在账本（被出库/消位），盘点单闭环'; dirty = true; }
@@ -12026,9 +12051,10 @@ async function updateCounts(nowMs) {
         if (!inLedger(q.code)) { q.state = 'canceled'; q.doneAt = nowMs; q.err = '框已不在账本，归位单闭环'; dirty = true; }
         else if (landed && back) { q.state = 'done'; q.doneAt = nowMs; dirty = true; db.users.filter((x) => x.id === q.uid && x.enabled).forEach((x) => notify(x.id, 'req_flow', '✅ 盘点框 ' + q.code + ' 已归位回 ' + q.from, '')); }
         else if (nowMs - (q.retAt || 0) > 30 * 60000) { q.state = 'stuck'; q.err = '归位超30分钟未回原货位，请核查'; dirty = true; }
-      } else if (q.state === 'stuck' && !q.retAt) { // 假 stuck 自愈：误判后框其实送达了
+      } else if (q.state === 'stuck' && !q.retAt) { // 假 stuck 自愈：误判后框其实送达了（㊱v334 补沉淀旁证）
         const s = stn[q.station];
-        if (s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase()) && inLedger(q.code)) { q.state = 'atStation'; q.arriveAt = nowMs; q.err = ''; dirty = true; }
+        const _snkC2 = (!s || s.state !== '有货' || !(s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) ? inspArriveSink(q) : 0;
+        if (((s && s.state === '有货' && (s.codes || []).map((c) => String(c).toUpperCase()).includes(String(q.code).toUpperCase())) || _snkC2) && inLedger(q.code)) { q.state = 'atStation'; q.arriveAt = _snkC2 || nowMs; q.err = ''; dirty = true; }
       } else if (q.state === 'stuck' && q.retAt) {
         const it = _qi('countback'); const back = led.find((x) => String(x.c || '').toUpperCase() === String(q.code).toUpperCase() && String(x.l || '').toUpperCase() === String(q.from).toUpperCase());
         if (it && it.state === '完成' && back) { q.state = 'done'; q.doneAt = nowMs; q.err = ''; dirty = true; }
@@ -12967,7 +12993,7 @@ async function agvDispatch(nowMs, runT) {
       if (nowMs - (q.updAt || q.at) > P().sendTimeoutMin * 60 * 1000) retireQueueItem(q, '失败', '下发超时未回执，请重新叫车'); // ㉖v72b 统一回收（原仅改状态，叫车标记滞留30分钟）
     } else if (q.state === '已下发') {
       if (s && s.state === '有货' && has) { q.state = '到站'; q.dockAt = s.ts || nowMs; q.updAt = nowMs; releaseStnBook(q.code); } // ㉖v94k 到站刷新时间戳（旧版不刷→完成表"结束时间/全程耗时"显示成下发时刻，1秒假耗时）；㉖v72b 货已上台：预约失去意义立即作废
-      else if ((!q.type || q.type === 'outbound') && q.station && q.sentAt) {
+      else if ((!q.type || q.type === 'outbound' || q.type === 'insp' || q.type === 'count') && q.station && q.sentAt) { // ㊱v334 检验/盘点下架项同享沉淀旁证（旧版只放出库→检验队列项永挂"已下发"，12-18 N26L120120 实锤）
         // ㉖v69c 出库RCS沉淀旁证：搬运已完成但站台快照没抓到（货被快速取走/无实体标签框扫不到）→
         // 旧版会一直卡"已下发"40分钟等超时兜底，期间容器号被占用，入库叫车全被"已有在途搬运任务"挡死（物料员"总是不成功"根因）
         let fin = 0;
