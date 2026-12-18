@@ -37,11 +37,13 @@ async function start(extraParams, port) {
   fs.rmSync(TDIR, { recursive: true, force: true }); fs.mkdirSync(TDIR, { recursive: true });
   fs.copyFileSync(path.join(SRC, 'secret.key'), path.join(TDIR, 'secret.key'));
   fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db));
-  const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', SELFTEST_NO_SHGATE: '1', ...process.env, PORT: String(port), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] }); // ㊱v334 显式带自愈闸豁免（直跑不依赖 runner 注入）
   const log = []; srv.stdout.on('data', (b) => log.push(String(b))); srv.stderr.on('data', (b) => log.push(String(b)));
   const BASE = 'http://127.0.0.1:' + port;
-  let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
-  if (!up) { await killAndWait(srv); throw new Error('实例未就绪 ' + port); }
+  /* ㊱v334 就绪=boot.ready===true（v132/v333 同款）：health 返回 200 但 BOOT_STEPS 未跑完时
+     业务端点仍 503 selfheal，旧判定 .ok 把自愈期当就绪 → N1 建单被挡 st.list undefined CRASH。 */
+  let up = false; for (let i = 0; i < 240 && !up; i++) { await sleep(500); try { const h = await (await fetch(BASE + '/api/health')).json(); up = !!(h && h.boot && h.boot.ready === true); } catch (_) {} }
+  if (!up) { await killAndWait(srv); throw new Error('实例未就绪（boot.ready 120s 未达成）' + port); }
   const req = async (method, p, tk, body) => { const r = await fetch(BASE + p, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, tk ? { Authorization: 'Bearer ' + tk } : {}), body: body ? JSON.stringify(body) : undefined }); return { status: r.status, json: (await r.json().catch(() => ({}))) }; };
   const wh = (await req('POST', '/api/login', null, { username: 'dp_wh', password: 'E2e#Dp!141' })).json.token;
   const mat = (await req('POST', '/api/login', null, { username: 'dp_mat', password: 'E2e#Dp!141' })).json.token;
@@ -88,10 +90,10 @@ const stop = async (i) => { await killAndWait(i.srv); fs.rmSync(i.TDIR, { recurs
     // D4 权限：material 403
     const d4 = await i.req('POST', '/api/count/deploy', i.mat, { sid: st.sid });
     chk('D4 物料角色发车被拒 403', d4.status, 403);
-    // D5 审计留痕（save 120ms 防抖+异步落盘，读盘前等待）
-    await sleep(800);
-    const dbEnd = JSON.parse(fs.readFileSync(path.join(i.TDIR, 'db.json'), 'utf8'));
-    const ops = (dbEnd.ops || []).filter((o) => /盘点发车/.test(String(o.act || '')));
+    // D5 审计留痕（save 120ms 防抖+异步落盘）㊱v334：28MB 生产账本整本异步写盘可超 800ms，
+    // 固定 sleep 读盘=读旧文件假红；改轮询等「盘点发车」真落盘（上限 20s，断言语义不变）
+    let ops = [];
+    for (let t = 0; t < 40; t++) { await sleep(500); try { const dbEnd = JSON.parse(fs.readFileSync(path.join(i.TDIR, 'db.json'), 'utf8')); ops = (dbEnd.ops || []).filter((o) => /盘点发车/.test(String(o.act || ''))); if (ops.length) break; } catch (_) {} }
     chkT('D5 pushOps 审计留痕（发车动作可查）', ops.length >= 1, JSON.stringify(ops.map((o) => o.act)).slice(0, 120));
     await stop(i);
   }

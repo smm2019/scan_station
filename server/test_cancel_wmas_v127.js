@@ -68,12 +68,17 @@ function mkDb(dir, withWmas) {
   fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify(db));
 }
 const TDIR = path.join(__dirname, 'data_e2e_cc_v127'); const TDIR2 = path.join(__dirname, 'data_e2e_cc2_v127');
+/* ㊱v334 整树终止+等真退（v328/v141 同族）：process.execPath 可能是 agent_host.exe 包装进程，
+   裸 kill 只杀外壳→真实 node 孤儿占固定口 8368/8370，下轮探活/登录打到僵尸实例（旧夹具或自愈期）假红。 */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
 (async () => {
   fakeWmas.listen(WPORT, '127.0.0.1');
   mkDb(TDIR, true);
-  const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let up = false; for (let i = 0; i < 40 && !up; i++) { await sleep(250); try { up = (await fetch(BASE + '/api/health')).ok; } catch (_) {} }
-  if (!up) { console.log('FAIL! 主实例未就绪'); srv.kill(); fakeWmas.close(); process.exit(1); }
+  const srv = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', SELFTEST_NO_SHGATE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] }); // ㊱v334 显式带自愈闸豁免（直跑不依赖 runner 注入）
+  /* ㊱v334 就绪=boot.ready===true（v132/v333 同款）：health 200 但 BOOT_STEPS 未跑完时登录也被 503
+     selfheal 挡 → wh=undefined → S1a 读 rec.state TypeError。旧判定 .ok 把自愈期当就绪=假红根因。 */
+  let up = false; for (let i = 0; i < 240 && !up; i++) { await sleep(500); try { const h = await (await fetch(BASE + '/api/health')).json(); up = !!(h && h.boot && h.boot.ready === true); } catch (_) {} }
+  if (!up) { console.log('FAIL! 主实例未就绪（boot.ready 120s 未达成）'); await killAndWait(srv); fakeWmas.close(); process.exit(1); }
   console.log('主实例+假WMAS已就绪 —— v127 盘点取消撤单联动证明');
   const errLines = []; srv.stderr.on('data', (x) => { const s = String(x); if (!/EADDRINUSE|deprecated/i.test(s)) errLines.push(s.trim()); });
   try {
@@ -83,9 +88,11 @@ const TDIR = path.join(__dirname, 'data_e2e_cc_v127'); const TDIR2 = path.join(_
     const s1 = await post(BASE + '/api/count/cancel', wh, { id: 'c1', reason: '先解冻发料' });
     chk('S1a 取消成功且标记已撤 WMAS', [s1.json.ok === true, s1.json.rec.state === 'canceled', s1.json.wmasCancelled], [true, true, true]);
     chkT('S1b 假 WMAS 收到撤销 T-OK-1', cancelHits.includes('T-OK-1'));
-    await sleep(800); // save() 120ms 防抖+异步落盘，读文件前等刷盘（同 v123b 处理）
-    const dbf1 = JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8'));
-    const q1 = dbf1.agvQueue.find((x) => x.id === 'c1');
+    /* ㊱v334 save() 120ms 防抖+28MB 整本异步写盘可超 800ms，固定 sleep 读盘=读旧文件假红；
+       改轮询等队列项真落盘为取消态（上限 20s，S1c 断言语义不变） */
+    let q1 = null;
+    for (let t = 0; t < 40; t++) { await sleep(500); try { const dbf1 = JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'utf8')); q1 = dbf1.agvQueue.find((x) => x.id === 'c1'); if (q1 && q1.state === '取消') break; } catch (_) {} }
+    q1 = q1 || {};
     chk('S1c 队列项经统一回收（取消态+留痕）', [q1.state, String(q1.err).includes('盘点单取消')], ['取消', true]);
     const cand1 = (await getJ(BASE + '/api/count/list?all=1', wh)).json.cand;
     chk('S1d 冻结解除：盲区候选回升 1', cand1 - cand0, 1);
@@ -118,16 +125,16 @@ const TDIR = path.join(__dirname, 'data_e2e_cc_v127'); const TDIR2 = path.join(_
     chk('S7 已取消再取消 400', [s7.json.ok === false, /终态/.test(String(s7.json.msg))], [true, true]);
     // ===== S8 无 WMAS 配置但已下发 → 引导人工撤 =====
     mkDb(TDIR2, false);
-    const srv2 = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', ...process.env, PORT: String(PORT2), HOST: '127.0.0.1', DATA_DIR: TDIR2 }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let up2 = false; for (let i = 0; i < 40 && !up2; i++) { await sleep(250); try { up2 = (await fetch(BASE2 + '/api/health')).ok; } catch (_) {} }
-    if (!up2) { console.log('FAIL! 第二实例未就绪'); srv2.kill(); }
+    const srv2 = cp.spawn(process.execPath, [path.join(__dirname, 'server.js')], { env: { SELFTEST_NO_LIVE: '1', SELFTEST_NO_SHGATE: '1', ...process.env, PORT: String(PORT2), HOST: '127.0.0.1', DATA_DIR: TDIR2 }, stdio: ['ignore', 'pipe', 'pipe'] }); // ㊱v334 显式带自愈闸豁免
+    let up2 = false; for (let i = 0; i < 240 && !up2; i++) { await sleep(500); try { const h = await (await fetch(BASE2 + '/api/health')).json(); up2 = !!(h && h.boot && h.boot.ready === true); } catch (_) {} } // ㊱v334 就绪=boot.ready（同主实例）
+    if (!up2) { console.log('FAIL! 第二实例未就绪（boot.ready 120s 未达成）'); chkT('S8 第二实例就绪', false); await killAndWait(srv2); fs.rmSync(TDIR2, { recursive: true, force: true }); }
     else {
       const wh2 = (await post(BASE2 + '/api/login', null, { username: 'cw_wh', password: 'E2e#Cw!127' })).json.token;
       const s8 = await post(BASE2 + '/api/count/cancel', wh2, { id: 'c1' });
       chk('S8a WMAS 不可用→拒绝取消并引导', [s8.json.ok === false, /AGV 系统|WMAS/.test(String(s8.json.msg))], [true, true]);
       const dbf8 = JSON.parse(fs.readFileSync(path.join(TDIR2, 'db.json'), 'utf8'));
       chk('S8b 工单未被置取消（防静默丢单）', dbf8.counts.find((x) => x.id === 'c1').state, 'toStation');
-      srv2.kill('SIGKILL'); fs.rmSync(TDIR2, { recursive: true, force: true });
+      await killAndWait(srv2); fs.rmSync(TDIR2, { recursive: true, force: true }); // ㊱v334 整树杀
     }
     // ===== A 源码锚点 =====
     const src = fs.readFileSync(path.join(__dirname, 'server.js'), 'utf8');
@@ -139,7 +146,7 @@ const TDIR = path.join(__dirname, 'data_e2e_cc_v127'); const TDIR2 = path.join(_
   const uncaught = errLines.filter((s) => /uncaught|referenceerror|typeerror|syntaxerror/i.test(s));
   chkT('F 服务日志无未捕获异常', uncaught.length === 0);
   if (uncaught.length) console.log(uncaught.join('\n'));
-  srv.kill('SIGKILL'); fakeWmas.close(); fs.rmSync(TDIR, { recursive: true, force: true });
+  await killAndWait(srv); fakeWmas.close(); fs.rmSync(TDIR, { recursive: true, force: true }); // ㊱v334 整树杀（裸 SIGKILL 在 Windows 只杀壳留孤儿占8368）
   console.log(`\n===== v127 盘点取消撤单联动实例证明 ${total - fail}/${total} PASS =====`);
   process.exit(fail ? 1 : 0);
 })();

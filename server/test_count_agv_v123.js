@@ -34,14 +34,24 @@ function baseDb() {
   return { db, now };
 }
 function writeDb(db) { fs.writeFileSync(path.join(TDIR, 'db.json'), JSON.stringify(db)); }
-function startServer() {
-  return new Promise((res) => {
-    const p = cp.spawn('node', ['server.js'], { cwd: __dirname, env: { SELFTEST_NO_LIVE: '1', SELFTEST_NO_SHGATE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
-    let buf = ''; p.stdout.on('data', (d) => { buf += d; }); p.stderr.on('data', (d) => { buf += d; });
-    p.__log = () => buf; setTimeout(() => res(p), 2200);
-  });
+async function startServer() {
+  const p = cp.spawn('node', ['server.js'], { cwd: __dirname, env: { SELFTEST_NO_LIVE: '1', SELFTEST_NO_SHGATE: '1', ...process.env, PORT: String(PORT), HOST: '127.0.0.1', DATA_DIR: TDIR }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let buf = ''; p.stdout.on('data', (d) => { buf += d; }); p.stderr.on('data', (d) => { buf += d; });
+  p.__log = () => buf;
+  /* ㊱v334 就绪=boot.ready===true（v132/v333 同款教训）：裸等 2200ms 在 28MB 生产账本拷贝下
+     BOOT_STEPS 未跑完，登录/业务被 503 selfheal 闸挡 → 阶段2 wh2=undefined → C 组全红假回归。 */
+  let up = false;
+  for (let i = 0; i < 240 && !up; i++) { await sleep(500); try { const h = await (await fetch(BASE + '/api/health')).json(); up = !!(h && h.boot && h.boot.ready === true); } catch (_) {} }
+  if (!up) { await killAndWait(p); throw new Error('实例未就绪（boot.ready 120s 未达成）' + PORT); }
+  return p;
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/* ㊱v334 整树终止+等真退（v328/v141 同族）：node 可能是 agent_host.exe 包装进程，
+   裸 kill 只杀外壳→真实 node 孤儿占固定口 8411，阶段2新实例 EADDRINUSE、
+   登录/查询全打到阶段1旧实例（无 cnt_1）→ C 组全红 + C7 读 sn3.rec.diff CRASH 的根因。 */
+const killAndWait = (x) => new Promise((res) => { let done = false; const fin = () => { if (!done) { done = true; res(); } }; x.once('exit', fin); setTimeout(fin, 15000).unref(); try { if (process.platform === 'win32') cp.spawnSync('taskkill', ['/PID', String(x.pid), '/T', '/F'], { timeout: 8000, windowsHide: true }); else x.kill('SIGKILL'); } catch (_) { try { x.kill('SIGKILL'); } catch (__) {} fin(); } });
+/* ㊱v334 等端口真释放再重建实例：taskkill 返回≠端口立即可绑，探活连到旧实例=假红 */
+async function waitPortFree(port, maxMs) { const t0 = Date.now(); while (Date.now() - t0 < (maxMs || 15000)) { try { await fetch('http://127.0.0.1:' + port + '/api/health'); await sleep(200); } catch (_) { return true; } } return false; }
 async function req(method, p, tk, body) {
   const r = await fetch(BASE + p, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, tk ? { Authorization: 'Bearer ' + tk } : {}), body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, json: await r.json().catch(() => ({})) };
@@ -102,7 +112,7 @@ const ctLedger = () => JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'u
     const sc2 = (await req('POST', '/api/requisitions/' + rid2 + '/scan', wh, { barcode: free.code, partNo: free.part, qty: free.qty }));
     if (sc2.json.ok !== true) console.log('DIAG B4c:', JSON.stringify(sc2.json).slice(0, 240));
     chkT('B4c 未冻结框正常发料（不误伤）', sc2.json.ok === true);
-    srv.kill(); await sleep(500);
+    await killAndWait(srv); await waitPortFree(PORT); // ㊱v334 整树杀+等端口真释放（裸杀留孤儿占8411→阶段2打到旧实例=C组假红根因）
 
     // ========== 阶段2：状态机（独立夹具写死场景） ==========
     const { db: d2, now: n2 } = baseDb();
@@ -161,7 +171,7 @@ const ctLedger = () => JSON.parse(fs.readFileSync(path.join(TDIR, 'db.json'), 'u
   } catch (e) {
     fail++; console.log('EXCEPTION:', e.message, e.stack && e.stack.slice(0, 500));
   } finally {
-    if (srv) try { srv.kill(); } catch (_) {}
+    if (srv) await killAndWait(srv); // ㊱v334 整树杀（裸 kill 只杀 agent_host 壳留孤儿占口）
     fs.rmSync(TDIR, { recursive: true, force: true });
     console.log(`===== 货架AGV盘点实例证明 ${total - fail}/${total} PASS =====`);
     process.exit(fail ? 1 : 0);
