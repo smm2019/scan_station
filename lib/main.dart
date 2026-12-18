@@ -1523,8 +1523,16 @@ void main() async {
   await runZonedGuarded(() async {
     await _boot();
   }, (e, s) {
+    // ㉖v335 音频可恢复错误与 platformDispatcher.onError 同口径归类：旧版 zone 先记一条
+    // 「未捕获zone」再交 onError 记一条「音频」=同一错误双报（12-18 现场三条实为一条）
+    final es = '$e';
     try {
-      LocalLog.err('未捕获zone', e, s);
+      LocalLog.err(
+          (es.contains('AndroidAudioError') || es.contains('MEDIA_ERROR'))
+              ? '音频'
+              : '未捕获zone',
+          e,
+          s);
     } catch (_) {}
     WidgetsBinding.instance.platformDispatcher.onError?.call(e, s);
   });
@@ -8189,18 +8197,66 @@ class _SysStatusCardState extends State<SysStatusCard> {
       rcs = "⚠ 查询失败";
       wm = rcs;
     }
-    // MES：本机配置 + token 时效
+    // MES：㉖v335 真实探测（旧版只查本机 token 存在=连不上也绿「已登录」，12-18 用户实锤）。
+    // 有票→带票实测会话（GetLableList 空查 length=1，与业务查询同接口同头）；无票→探登录通道可达性。
     String mes = "检测中…";
     try {
       final sp = await SharedPreferences.getInstance();
       final host = sp.getString(MesConfig.keyHost) ?? "";
       final tok = sp.getString(MesConfig.keyToken) ?? "";
+      final port = sp.getString(MesConfig.keyPort) ?? "6689";
       if (host.isEmpty) {
         mes = "⚠ 未配置服务地址（去「MES服务器设置」）";
-      } else if (tok.isEmpty) {
-        mes = "⚠ 已配置未登录（去「MES服务器设置」登录）";
       } else {
-        mes = "✅ 已配置并登录（$host）";
+        final base = "http://$host:$port";
+        if (tok.isEmpty) {
+          try {
+            final r = await http
+                .get(Uri.parse(
+                    "$base/platform/sign/getvalidatekey2?u=probe&isweb=Y"))
+                .timeout(const Duration(seconds: 4));
+            mes = r.statusCode == 200
+                ? "⚠ 服务可达但未登录（去「MES服务器设置」登录）"
+                : "❌ MES 服务响应异常 HTTP ${r.statusCode}（$host）";
+          } catch (_) {
+            mes = "❌ MES 不可达（$host，超时/网络不通）";
+          }
+        } else {
+          var moduleId = (sp.getString(MesConfig.keyModuleId) ?? "").trim();
+          if (moduleId.isEmpty) moduleId = "CE7F61BD526C424996CF6CE00211B86A";
+          final orgId = (sp.getString(MesConfig.keyOrgId) ?? "").trim();
+          try {
+            final r = await http.get(
+                Uri.parse("$base/api/station/label/GetLableList")
+                    .replace(queryParameters: {"start": "0", "length": "1"}),
+                headers: {
+                  "Token": tok,
+                  "ModuleId": moduleId,
+                  "OrgId": orgId,
+                  "EnterpriseId": "*",
+                  "Culture": "zh-CN",
+                  "X-TZ-Offset": "-480",
+                  "Accept": "*/*",
+                }).timeout(const Duration(seconds: 5));
+            final j = r.statusCode == 200
+                ? (jsonDecode(r.body) is Map ? jsonDecode(r.body) as Map : null)
+                : null;
+            if (r.statusCode == 401 ||
+                r.statusCode == 403 ||
+                (j != null &&
+                    j["success"] == false &&
+                    RegExp(r'登录|token|会话|超时|非法客户端')
+                        .hasMatch('${j["message"]}'))) {
+              mes = "❌ 会话失效（被挤下线/超时，去「MES服务器设置」重登）";
+            } else if (r.statusCode == 200 && j != null && j["success"] == true) {
+              mes = "✅ 已连接（会话实测正常，$host）";
+            } else {
+              mes = "❌ MES 响应异常 HTTP ${r.statusCode}（$host）";
+            }
+          } catch (_) {
+            mes = "❌ MES 不可达（$host，超时/网络不通）";
+          }
+        }
       }
     } catch (_) {
       mes = "⚠ 读取失败";
