@@ -186,6 +186,21 @@ class NotifyService {
     return await _speakDigits(text);
   }
 
+  /// ㉖v333 通知语音精简：去表情/括注/长数字串（单号零件号念出来又长又无用），
+  /// 取首行压空白截40字——车间听「什么事」即可，详情看消息中心。
+  static String briefVoice(String text) {
+    var s = text
+        .replaceAll(RegExp(r'[^\u4e00-\u9fa5A-Za-z0-9，。：、%/\- ]'), '')
+        .replaceAll(RegExp(r'（[^）]*）|\([^)]*\)'), '')
+        .replaceAll(RegExp(r'\d{6,}'), '')
+        .split('\n')
+        .first
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (s.length > 40) s = '${s.substring(0, 40)}…';
+    return s;
+  }
+
   // ---------- v309 零件号读法：逐位读 + 尾缀读「杠X」 ----------
   static const _zhDigit = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 
@@ -448,7 +463,7 @@ class VoicePack {
         try {
           final b = await getApplicationDocumentsDirectory();
           final d = Directory('${b.path}/$_dirKokoro');
-          if (d.existsSync()) d.deleteSync(recursive: true);
+          if (await d.exists()) await d.delete(recursive: true); // ㉖v333 异步删：178MB 同步删曾卡界面线程
         } catch (_) {}
       }());
       return 'piper';
@@ -536,6 +551,7 @@ class VoicePack {
   static dynamic _tts; // OfflineTts（避免未装包设备启动即崩，全部 try/catch 内使用）
   static bool _inited = false;
   static bool _broken = false;
+  static int _brokenAt = 0; // ㉖v333 标坏时刻：60秒后允许重试（瞬时抖动不该判死刑到重启）
   static String? _engVoice; // 当前引擎实例对应的音色（音色变化需重建）
   static final AudioPlayer _player = AudioPlayer();
 
@@ -564,7 +580,7 @@ class VoicePack {
 
   static Future<bool> ready() async {
     final vid = await voiceId();
-    if (_broken && _engVoice == vid) return false;
+    if (_broken && _engVoice == vid && !_brokenRetryOk()) return false; // ㉖v333 限时重试
     if (await disabled(vid)) return false;
     return await installed(vid);
   }
@@ -573,7 +589,7 @@ class VoicePack {
   static Future<bool> _ensureEngine() async {
     final vid = await voiceId();
     if (_inited && _engVoice == vid) return _tts != null;
-    if (_broken && _engVoice == vid) return false;
+    if (_broken && _engVoice == vid && !_brokenRetryOk()) return false; // ㉖v333 限时重试
     if (await disabled(vid) || !await installed(vid)) return false;
     try {
       sherpa.initBindings();
@@ -609,14 +625,59 @@ class VoicePack {
     } catch (e) {
       debugPrint('[voicepack] 引擎加载失败：$e');
       _broken = true;
+      _brokenAt = DateTime.now().millisecondsSinceEpoch; // ㉖v333
       _engVoice = vid;
       return false;
     }
   }
 
+  /// ㉖v333 标坏限时重试：加载失败/合成异常只判60秒死刑——瞬时抖动（低内存/文件占用）
+  /// 过后自动再试，不再「一次失败、本进程永远数字拼播」；真崩溃由启动哨兵禁用位兜底，不靠此位。
+  static bool _brokenRetryOk() =>
+      DateTime.now().millisecondsSinceEpoch - _brokenAt > 60000;
+
+  static bool _autoDlBusy = false; // ㉖v333 模型缺失后台补装：单飞+每进程一次
+  static bool _autoDlTried = false;
+
+  /// ㉖v333 模型未装时后台静默补装一次（登录态+服务器有包才下）：本条消息先走兜底，
+  /// 下条即真人声——修「有时退回数字语音」的主因（新装/清数据设备模型缺失只静默回退）。
+  static void _maybeAutoDownload() {
+    if (_autoDlBusy || _autoDlTried) return;
+    _autoDlBusy = true;
+    _autoDlTried = true;
+    unawaited(() async {
+      try {
+        final r = await download(null);
+        LocalLog.op('语音包自动补装', r["ok"] == true ? '成功' : '${r["msg"]}');
+      } catch (e) {
+        LocalLog.op('语音包自动补装', '$e');
+      } finally {
+        _autoDlBusy = false;
+      }
+    }());
+  }
+
+  /// ㉖v333 开关开启/启动后预热：后台建好引擎，首条真消息不再等加载（修开启卡顿）。
+  /// 只建引擎不出声；失败静默（真播报时四级兜底仍在）。
+  static Future<void> warmup() async {
+    try {
+      if (await disabled()) return;
+      if (!await installed()) {
+        _maybeAutoDownload();
+        return;
+      }
+      await _ensureEngine();
+    } catch (_) {}
+  }
+
   static Future<bool> speak(String text) async {
     final vid = await voiceId();
-    if ((_broken && _engVoice == vid) || await disabled(vid)) return false;
+    if ((_broken && _engVoice == vid && !_brokenRetryOk()) ||
+        await disabled(vid)) return false; // ㉖v333 标坏限时重试
+    if (!await installed(vid)) {
+      _maybeAutoDownload(); // ㉖v333 模型缺失：后台补装，本条走兜底
+      return false;
+    }
     File? sent;
     try {
       sent = File(await _sentPath(vid));
@@ -815,7 +876,8 @@ class VoicePack {
 /// 提醒开关与语速持久化
 class RemindPrefs {
   static const _kVoice = 'remind_voice_scan'; // 扫码语音播报
-  static const _kVoiceNotify = 'remind_voice_notify'; // ㉖v332 语音通知：弹横幅档消息到达时朗读标题+正文（默认关）
+  static const _kVoiceNotify = 'remind_voice_notify'; // ㉖v332 语音通知：消息到达时朗读（默认关）
+  static const _kVoiceKinds = 'remind_voice_kinds'; // ㉖v333 语音通知类别白名单（StringList；空/缺省=全类别）
   static const _kRate = 'remind_speech_rate'; // 语速
   static const _kNew = 'remind_req_new'; // 待接单
   static const _kUrge = 'remind_req_urge'; // 催单
@@ -890,10 +952,35 @@ class RemindPrefs {
     return sp.getBool(key) ?? true;
   }
 
-  /// ㉖v332 语音通知开关（默认关：朗读会打扰，用户显式开启才生效）
+  /// ㉖v332 语音通知总开关（默认关：朗读会打扰，用户显式开启才生效）
   static Future<bool> voiceNotifyOn() async {
     final sp = await SharedPreferences.getInstance();
     return sp.getBool(_kVoiceNotify) ?? false;
+  }
+
+  /// ㉖v333 语音类别白名单（仅本地SP不上云：服务端 prefsFor 对列表值会截断）。
+  /// 空/缺省=全类别（兼容老设备）；显式空列表=全不读。
+  static const voiceKindKeys = <String>[
+    _kNew, _kUrge, _kArrive, _kResult, _kWatch, _kStock, _kCar, _kInsp
+  ];
+  static Future<Set<String>> voiceKinds() async {
+    final sp = await SharedPreferences.getInstance();
+    final l = sp.getStringList(_kVoiceKinds);
+    if (l == null) return voiceKindKeys.toSet();
+    return l.toSet();
+  }
+
+  static Future<void> setVoiceKinds(Set<String> s) async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.setStringList(_kVoiceKinds, s.toList());
+  }
+
+  /// ㉖v333 该类别是否朗读：总开关&&白名单&&订阅未关（0档=用户明确关闭，语音也不读）
+  static Future<bool> voiceKindOn(String? key) async {
+    if (key == null) return false;
+    if (!await voiceNotifyOn()) return false;
+    if (await levelOfKey(key) == 0) return false;
+    return (await voiceKinds()).contains(key);
   }
 
   static Future<void> setEnabled(String key, bool v) async {
@@ -903,6 +990,7 @@ class RemindPrefs {
 
   static const kVoice = _kVoice;
   static const kVoiceNotify = _kVoiceNotify; // ㉖v332 语音通知开关
+  static const kVoiceKinds = _kVoiceKinds; // ㉖v333 语音类别白名单
   static const kNew = _kNew;
   static const kUrge = _kUrge;
   static const kArrive = _kArrive;

@@ -4092,7 +4092,8 @@ function bookingFulfill(w, user, pn, got, want, byName, gotQty, shortMode) {
       assigneeId: '', assigneeName: '', assignOpenAt: '', rush: false, rushBy: '', needDate: w.due || '', fromBooking: true };
     db.requisitions.push(r);
     w.filledReq = r.id; w.filledAt = Date.now(); if (shortMode) w.filledShort = true;
-    (db.users || []).filter((x) => x.role === 'warehouse' && x.enabled).forEach((x) => notify(x.id, 'req_new', `🤖 ${shortMode ? '预约不够数先开单' : '预约到齐自动开单'}：${user.name} 预订零件 ${pn} 已到 ${got}/${want} 框 → 领料单 ${r.no}（需 ${qty} 件，请按 ${got} 框备料）`, r.id));
+    const _rvN = (recvBoxInfo()[pn] || {}).boxes || 0; // ㉖v333 一楼到料即开单：通知带「几框还在一楼」，仓管知道转入后即可发
+    (db.users || []).filter((x) => x.role === 'warehouse' && x.enabled).forEach((x) => notify(x.id, 'req_new', `🤖 ${shortMode ? '预约不够数先开单' : '预约到齐自动开单'}：${user.name} 预订零件 ${pn} 已到 ${got}/${want} 框 → 领料单 ${r.no}（需 ${qty} 件，请按 ${got} 框备料）${_rvN ? `；其中 ${_rvN} 框在一楼待转入，转入二楼后即可发料` : ''}`, r.id));
     notify(user.id, 'watch_in', `✅ ${shortMode ? '不够数先开单' : '预约达成'}：零件 ${pn} 到料 ${got}/${want} 框，已为你开领料单 ${r.no}（${qty} 件）`, r.id);
     pushOps(user, shortMode ? '预约不够数先开单' : '预约自动开单', pn, `到料${got}框/${qty}件 → ${r.no}`);
     console.log('[booking] ' + pn + (shortMode ? ' 不够数先开单 ' : ' 够数自动开单 ') + r.no + ' qty=' + qty + (gotQty > 0 ? '(件数)' : '(回退框数)'));
@@ -4223,8 +4224,10 @@ function stockWatchScan(pre, byName) {
     const wl = db.watchlist || [];
     if (wl.length) {
       const arrived = {}, arrQty = {}, _abseen = {}; // ㉖v102 预约开单件数换算：arrived=框数，arrQty=对应件数（框键去重后取整框值）
-      // ㉖v132 两楼流转：来料区(NB04)登记只算"到了一楼"，不计入预约到料——须二楼转入落 NB02/NB03（ledgerPut 刷新 t 为转入时刻，跨日转入照样计入）后，才算"到料可领"并触发进度/自动开单。杜绝"单先到、货还躺在来料区拣不了"的时间差
-      for (const x of db.ledger || []) { if ((x.t || 0) < t0.getTime() || locRecv(x.l)) continue; const p = String(x.p || '').toUpperCase(); if (!p) continue; const kk = p + '|' + boxKeyOf(x); if (_abseen[kk]) continue; _abseen[kk] = 1; arrived[p] = (arrived[p] || 0) + 1; arrQty[p] = (arrQty[p] || 0) + (Number(x.q) || 0); }
+      // ㉖v333 一楼到料即计（用户拍板推翻 v132「二楼转入才计」）：NB04 登记行计入到料/进度/自动开单，
+      //   一楼扫过码即可开单备料，不必等转入。防双计=去重键托号优先（转入只改位、托号不变，跨日转入不重计）；
+      //   无托号行退化为 boxKeyOf（位+件/单码），与旧口径同语义。拣选/发料仍排除 NB04（locRecv 不动）——单先开、转入后即可发。
+      for (const x of db.ledger || []) { if ((x.t || 0) < t0.getTime()) continue; const p = String(x.p || '').toUpperCase(); if (!p) continue; const _pid = String(x.pid || '').toUpperCase(); const kk = p + '|' + (_pid ? 'P|' + _pid : boxKeyOf(x)); if (_abseen[kk]) continue; _abseen[kk] = 1; arrived[p] = (arrived[p] || 0) + 1; arrQty[p] = (arrQty[p] || 0) + (Number(x.q) || 0); }
       const dayKey = new Date().toISOString().slice(0, 10); // ㉖ 预约到料=每零件每天一次（旧10分钟窗口：当天只要持续入库就反复轰炸）
       db.watchSeen = (db.watchSeen && typeof db.watchSeen === 'object' && !Array.isArray(db.watchSeen)) ? db.watchSeen : {};
       for (const k of Object.keys(db.watchSeen)) if (!k.endsWith('|' + dayKey)) delete db.watchSeen[k]; // 跨天自动清
@@ -4259,7 +4262,7 @@ function stockWatchScan(pre, byName) {
             bookingFulfill(w, user, p, got, wq, byName, Number(w.gotQty) || 0, 'due');
             continue;
           }
-          notify(w.userId, 'watch_in', `📦 预约进度：零件 ${p} 已到料 ${got}/${wq} 框（${pct}%），在架 ${post[p] || 0}${_rbk[p] ? `（含楼下待转入 ${_rbk[p].boxes} 框）` : ''}，${w.shortOk === true ? (w.due ? '超期望日将按实际到料先开单' : '够数将自动开领料单（可手动"不够数先开单"）') : '够数将自动开领料单'}`, '');
+          notify(w.userId, 'watch_in', `📦 预约进度：零件 ${p} 已到料 ${got}/${wq} 框（${pct}%），在架 ${post[p] || 0}${_rbk[p] ? `（含一楼待转入 ${_rbk[p].boxes} 框，转入二楼后即可发料）` : ''}，${w.shortOk === true ? (w.due ? '超期望日将按实际到料先开单' : '够数将自动开领料单（可手动"不够数先开单"）') : '够数将自动开领料单'}`, '');
         } else {
           bookingFulfill(w, user, p, got, wq, byName, Number(w.gotQty) || 0); // 够数→自动开单（内部留痕+通知；auto关闭时降级为提醒）
         }
@@ -9190,7 +9193,32 @@ return send(res, 200, {
           }
         }
         const recvLoc = st.inLedger.length && st.inLedger.every((x) => locRecv(x.l)) ? String(st.inLedger[0].l || '') : '';
-        return send(res, 200, { ok: true, code: cs, seen: !!(inReason || st.inLedger.length || st.inScanlog.length || st.everIn || st.everOut), blockIn: !!inReason, everIn: !!st.everIn, reason: inReason, loc: st.inLedger.length ? String(st.inLedger[0].l || '') : '', part: st.inLedger.length ? String(st.inLedger[0].p || '') : '', batch: st.inScanlog.length ? String(st.inScanlog[0].gl || st.inScanlog[0].st || '') : (st.everOut ? String(st.everOut.batch || '') : ''), by: st.inLedger.length ? String(st.inLedger[0].by || '') : (st.inScanlog.length ? String(st.inScanlog[0].op || '') : ''), everOut: st.everOut ? { at: st.everOut.at, batch: st.everOut.batch || '' } : null, recvLoc, seenOut: !!st.everOut }); // ㉖v118 recvLoc=在账且全为来料区位（二楼转入判据）；seenOut=曾出库（退库原码提示）
+        // ㉖v333 入库归属提醒：该框零件有开放领料单需求/有人预约 → 二楼采集入账时 PDA 提示「这是谁领的料」。
+        // 口径与档案 demand/watchers 同源（开放单 need=需求-已发>0）；只在确有 NB04 在架行或来料登记模式时算，零额外开销面。
+        let claim = null;
+        try {
+          const cpn = String((st.inLedger[0] || {}).p || '').toUpperCase();
+          if (cpn && (recvLoc || recvMode)) {
+            const bys = [], nos = [];
+            for (const r of db.requisitions || []) {
+              if (!['pending', 'accepted', 'ready'].includes(r.status)) continue;
+              const it = (r.items || []).find((i) => String(i.partNo || '').toUpperCase() === cpn);
+              if (!it) continue;
+              const iss = (it.issued || []).reduce((s, x) => s + (Number(x.q) || 0), 0);
+              if ((Number(it.qty) || 0) - iss <= 0) continue;
+              if (r.byName && !bys.includes(r.byName)) bys.push(r.byName);
+              if (r.no && !nos.includes(r.no)) nos.push(r.no);
+            }
+            const ws = [];
+            for (const w of db.watchlist || []) {
+              if (String(w.partNo || '').toUpperCase() !== cpn || w.filledReq) continue;
+              const wu = db.users.find((x) => x.id === w.userId);
+              if (wu && wu.name && !ws.includes(wu.name)) ws.push(wu.name);
+            }
+            if (bys.length || ws.length) claim = { by: bys.slice(0, 3).join('、'), no: nos.slice(0, 2).join('、'), watch: ws.slice(0, 2).join('、') };
+          }
+        } catch (_) {}
+        return send(res, 200, { ok: true, code: cs, claim, seen: !!(inReason || st.inLedger.length || st.inScanlog.length || st.everIn || st.everOut), blockIn: !!inReason, everIn: !!st.everIn, reason: inReason, loc: st.inLedger.length ? String(st.inLedger[0].l || '') : '', part: st.inLedger.length ? String(st.inLedger[0].p || '') : '', batch: st.inScanlog.length ? String(st.inScanlog[0].gl || st.inScanlog[0].st || '') : (st.everOut ? String(st.everOut.batch || '') : ''), by: st.inLedger.length ? String(st.inLedger[0].by || '') : (st.inScanlog.length ? String(st.inScanlog[0].op || '') : ''), everOut: st.everOut ? { at: st.everOut.at, batch: st.everOut.batch || '' } : null, recvLoc, seenOut: !!st.everOut }); // ㉖v118 recvLoc=在账且全为来料区位（二楼转入判据）；seenOut=曾出库（退库原码提示）
       }
       // ---- ㉖① 强制继续录入留痕（PDA 全局查重被拦后人工填原因放行）----
       // ㉖v167 升级为「取代」通道：①原因必须写清（长度 + 非纯数字/符号占位符，服务端硬拦，旧版 PDA 也绕不过）；

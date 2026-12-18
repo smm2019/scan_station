@@ -2285,12 +2285,14 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
   /// ㉖v331 载入收尾：无缺料绿条提示；有缺料/催转入只弹一次汇总面板
   /// （v282铁律：面板用根context弹，绝不吃已销毁弹层的context）
   void _tplLoadFinish(String label, List<Map> miss, List<Map> recv) {
+    // ㉖v333 label=裸模板名（调用方不再自带「模板」包装）：绿条提示统一包一层，面板内另行包装
+    final disp = label.startsWith("模板「") ? label : "模板「$label」";
     if (miss.isEmpty && recv.isEmpty) {
       final rc = _globalNavigatorKey.currentContext;
       if (rc != null && rc.mounted)
         ScaffoldMessenger.of(rc).showSnackBar(SnackBar(
             backgroundColor: Colors.green,
-            content: Text("✅ $label全部物料二楼有在架",
+            content: Text("✅ $disp全部物料二楼有在架",
                 style: const TextStyle(fontSize: 13))));
       return;
     }
@@ -2324,7 +2326,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                             final miss = <Map>[], recv = <Map>[];
                             _tplLoadCore(tpls, miss, recv);
                             _tplLoadFinish(
-                                "模板「${tpls.map((t) => t["name"]).join("、")}」",
+                                tpls.map((t) => t["name"]).join("、"), // ㉖v333 裸名
                                 miss,
                                 recv);
                           },
@@ -2405,7 +2407,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                     // ㉖v331 抽共用核心 _tplLoadCore/_tplLoadFinish，单载行为与旧版逐字等价
                     final miss = <Map>[], recv = <Map>[];
                     _tplLoadCore([t], miss, recv);
-                    _tplLoadFinish("模板「${t["name"]}」", miss, recv);
+                    _tplLoadFinish(t["name"].toString(), miss, recv); // ㉖v333 传裸名，「模板」包装统一由收口/面板负责
                   },
                 );
               }),
@@ -2450,6 +2452,14 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
     if (root == null || !root.mounted) return;
     final sel = <int>{for (var i = 0; i < miss.length; i++) i}; // 默认全选（同网页）
     var submitting = false;
+    // ㉖v333 缺料预约筐数：每缺料行一个输入框（默认=模板需求数，无则 1，1~9999 自定义）；
+    // bookMode 默认开=「预约并分享」，关掉=仅分享。面板关闭统一释放控制器防泄漏。
+    final qtyCtl = <int, TextEditingController>{
+      for (var i = 0; i < miss.length; i++)
+        i: TextEditingController(
+            text: "${((miss[i]["q"] as num?)?.toInt() ?? 0) > 0 ? (miss[i]["q"] as num).toInt() : 1}")
+    };
+    var bookMode = true;
     // ㉖v283 自纠（用户截图实锤）：分享文案必须=系统标准【缺料反馈】模板（shortFeedText：
     // 反馈日期/零件号/物料名称/全厂零在架/在途需求/上次领用/异常描述/反馈单位/责任单位/
     // 确认人/确认日期/@人，字段读缺料页「缺料单默认字段」sr_* 自定义键）——旧版自造简化
@@ -2558,7 +2568,9 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                           const Text("🧯", style: TextStyle(fontSize: 18)),
                           const SizedBox(width: 6),
                           Expanded(
-                              child: Text("缺料分享 · 模板「$tn」",
+                              child: Text(
+                                  // ㉖v333 标题防双重「模板」嵌套：调用方一律传裸名；存量包装先剥再统一包
+                                  "缺料分享 · ${tn == "领料单草稿" ? tn : "模板「${tn.replaceFirst(RegExp(r'^模板「'), "").replaceFirst(RegExp(r'」$'), "")}」"}",
                                   style: const TextStyle(
                                       fontSize: 16,
                                       fontWeight: FontWeight.bold))),
@@ -2576,7 +2588,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                         color: Color(0xFFC62828)))),
                         ]),
                         const SizedBox(height: 4),
-                        const Text("勾选要分享的缺料行（默认全选）：复制或直接分享到微信催货。来料区有料的行不算缺料，单独列示催转入。",
+                        const Text("勾选缺料行（默认全选），筐数可改。分享时可选：仅发微信群催货，或先自动预约来料（一楼扫码计到料、够数自动开单）再分享。来料区有料的行不算缺料，单独列示催转入。",
                             style: TextStyle(
                                 fontSize: 11.5, color: Color(0xFF6B7A8D))),
                         if (miss.isNotEmpty)
@@ -2631,7 +2643,43 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                               fontSize: 11,
                                               fontWeight: FontWeight.bold,
                                               color: Color(0xFFC62828))),
-                                    ]));
+                                    ]),
+                                    // ㉖v333 预约筐数（仅「预约并分享」模式显示；1~9999，提交时再校验兜底）
+                                    subtitle: bookMode
+                                        ? Padding(
+                                            padding:
+                                                const EdgeInsets.only(top: 4),
+                                            child: Row(children: [
+                                              const Text("预约筐数",
+                                                  style: TextStyle(
+                                                      fontSize: 11,
+                                                      color:
+                                                          Color(0xFF6B7A8D))),
+                                              const SizedBox(width: 6),
+                                              SizedBox(
+                                                  width: 86,
+                                                  child: TextField(
+                                                      controller: qtyCtl[i],
+                                                      keyboardType:
+                                                          TextInputType
+                                                              .number,
+                                                      style: const TextStyle(
+                                                          fontSize: 12.5),
+                                                      decoration:
+                                                          const InputDecoration(
+                                                              isDense: true,
+                                                              contentPadding:
+                                                                  EdgeInsets
+                                                                      .symmetric(
+                                                                          horizontal:
+                                                                              8,
+                                                                          vertical:
+                                                                              6),
+                                                              suffixText: "筐",
+                                                              border:
+                                                                  OutlineInputBorder()))),
+                                            ]))
+                                        : null);
                               }))),
                         if (recv.isNotEmpty)
                           Container(
@@ -2663,6 +2711,34 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                 child: SelectableText(preview,
                                     style: const TextStyle(
                                         fontSize: 12, height: 1.5)))),
+                        // ㉖v333 分享方式二选一：预约并分享（默认）=先逐行自动预约来料再拉起分享；仅分享=只发文案
+                        if (miss.isNotEmpty)
+                          Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Row(children: [
+                                const Text("分享方式",
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: Color(0xFF6B7A8D))),
+                                const SizedBox(width: 8),
+                                ChoiceChip(
+                                    label: const Text("预约并分享",
+                                        style: TextStyle(fontSize: 12)),
+                                    selected: bookMode,
+                                    selectedColor: const Color(0xFFB2DFDB),
+                                    onSelected: submitting
+                                        ? null
+                                        : (_) => setS(() => bookMode = true)),
+                                const SizedBox(width: 6),
+                                ChoiceChip(
+                                    label: const Text("仅分享",
+                                        style: TextStyle(fontSize: 12)),
+                                    selected: !bookMode,
+                                    selectedColor: const Color(0xFFB2DFDB),
+                                    onSelected: submitting
+                                        ? null
+                                        : (_) => setS(() => bookMode = false)),
+                              ])),
                         const SizedBox(height: 10),
                         Row(
                             mainAxisAlignment: MainAxisAlignment.end,
@@ -2672,25 +2748,7 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                   child: const Text("关闭",
                                       style: TextStyle(fontSize: 14))),
                               const SizedBox(width: 6),
-                              FilledButton.tonalIcon(
-                                  onPressed: () async {
-                                    // ㉖v283 直接现生成标准【缺料反馈】文案再复制（不吃可能过期的预览）
-                                    final idx = sel.toList()..sort();
-                                    if (idx.isEmpty) {
-                                      rootToast("请先勾选要分享的缺料行",
-                                          const Color(0xFFE65100));
-                                      return;
-                                    }
-                                    final t = await buildFeed(idx);
-                                    await Clipboard.setData(ClipboardData(text: t));
-                                    rootToast("✅ 标准缺料反馈已复制，去粘贴到微信群",
-                                        const Color(0xFF2E7D32));
-                                  },
-                                  icon: const Icon(Icons.content_copy,
-                                      size: 17),
-                                  label: const Text("复制缺料反馈",
-                                      style: TextStyle(fontSize: 13.5))),
-                              const SizedBox(width: 6),
+                              // ㉖v333 「复制缺料反馈」按钮已删（用户拍板）：分享统一走微信通道
                               FilledButton.icon(
                                   style: FilledButton.styleFrom(
                                       backgroundColor:
@@ -2698,22 +2756,104 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                   onPressed: submitting
                                       ? null
                                       : () async {
-                                          // ㉖v315 「提交缺料反馈」改「分享到微信」（用户拍板）：
-                                          // 复用 v74 原生系统分享通道（缺料报表页同款用法，面板微信排首位），
-                                          // 文案=buildFeed 标准缺料反馈现生成；不再调 /api/shortages 提单
+                                          // ㉖v315 分享走 v74 原生系统分享通道（微信排首位），文案=buildFeed 现生成。
+                                          // ㉖v333 双模式：bookMode=先逐勾选行自动预约来料（串行防打爆服务器，同 v146
+                                          // 批量预约口径），结果追加进分享文案；false=仅分享，行为与 v315 完全一致。
                                           if (sel.isEmpty) {
                                             rootToast("请先勾选要分享的缺料行",
                                                 const Color(0xFFE65100));
                                             return;
                                           }
+                                          final idx = sel.toList()..sort();
+                                          final qtys = <int, int>{};
+                                          if (bookMode) {
+                                            for (final i in idx) {
+                                              final n = int.tryParse(
+                                                      qtyCtl[i]?.text.trim() ??
+                                                          "") ??
+                                                  0;
+                                              if (n <= 0 || n > 9999) {
+                                                rootToast(
+                                                    "${miss[i]["pn"]} 的预约筐数需为 1~9999 的整数",
+                                                    const Color(0xFFC62828));
+                                                return;
+                                              }
+                                              qtys[i] = n;
+                                            }
+                                          }
                                           submitting = true;
                                           setS(() {});
+                                          final bookOk = <String>[];
+                                          final bookFail = <String>[];
                                           try {
-                                            final t = await buildFeed(
-                                                sel.toList()..sort());
+                                            if (bookMode) {
+                                              // 期望日=明天（缺料催货场景）；shortOk=超期望日按实际到料先开单；
+                                              // auto=够数自动开领料单。与「我的预约」同一后端闭环。
+                                              final d = DateTime.now()
+                                                  .add(const Duration(days: 1));
+                                              final due =
+                                                  "${d.year.toString().padLeft(4, "0")}-${d.month.toString().padLeft(2, "0")}-${d.day.toString().padLeft(2, "0")}";
+                                              for (final i in idx) {
+                                                final pn =
+                                                    miss[i]["pn"].toString();
+                                                try {
+                                                  var r =
+                                                      await AuthApi.watchlistSet(
+                                                          pn, true,
+                                                          qty: qtys[i]!,
+                                                          itemName: miss[i]["nm"]
+                                                              .toString(),
+                                                          due: due,
+                                                          auto: true,
+                                                          shortOk: true);
+                                                  // 有货闸（in_stock）：面板勾选行本就是核算过的零在架，
+                                                  // 被拦=建约瞬间刚好到货——缺料场景「有货仍要等下批」语义
+                                                  // 成立，自动带 forceStock 重试一次，不弹窗打断（同 v146）。
+                                                  if (r["ok"] != true &&
+                                                      r["code"] == "in_stock") {
+                                                    r = await AuthApi
+                                                        .watchlistSet(pn, true,
+                                                            qty: qtys[i]!,
+                                                            itemName: miss[i][
+                                                                    "nm"]
+                                                                .toString(),
+                                                            due: due,
+                                                            auto: true,
+                                                            shortOk: true,
+                                                            forceStock: true);
+                                                  }
+                                                  if (r["ok"] == true) {
+                                                    bookOk.add(
+                                                        "$pn ${qtys[i]}筐");
+                                                  } else {
+                                                    bookFail.add(
+                                                        "$pn（${(r["msg"] ?? "预约失败").toString()}）");
+                                                  }
+                                                } catch (_) {
+                                                  bookFail.add("$pn（网络异常）");
+                                                }
+                                              }
+                                            }
+                                            var t = await buildFeed(idx);
+                                            if (bookMode) {
+                                              if (bookOk.isNotEmpty)
+                                                t +=
+                                                    "\n【已自动预约来料】${bookOk.join("；")}——一楼扫码计到料，够数自动开领料单";
+                                              if (bookFail.isNotEmpty)
+                                                t +=
+                                                    "\n【预约未成功，请人工跟进】${bookFail.join("；")}";
+                                            }
                                             await _shortShareCh.invokeMethod(
                                                 "share",
                                                 {"text": t, "paths": <String>[]});
+                                            if (bookMode)
+                                              rootToast(
+                                                  bookFail.isEmpty
+                                                      ? "✅ 已预约 ${bookOk.length} 项并拉起分享"
+                                                      : "已预约 ${bookOk.length} 项、失败 ${bookFail.length} 项（详见分享文案），已拉起分享",
+                                                  bookFail.isEmpty
+                                                      ? const Color(0xFF2E7D32)
+                                                      : const Color(0xFFE65100));
                                           } catch (_) {
                                             rootToast("拉起分享失败，请确认本机已安装微信",
                                                 const Color(0xFFC62828));
@@ -2735,7 +2875,11 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
                                               color: Colors.white))
                                       : const Icon(Icons.wechat, size: 18),
                                   label: Text(
-                                      submitting ? "分享中…" : "分享到微信",
+                                      submitting
+                                          ? (bookMode ? "预约并分享中…" : "分享中…")
+                                          : (bookMode
+                                              ? "预约并分享到微信"
+                                              : "分享到微信"),
                                       style:
                                           const TextStyle(fontSize: 13.5))),
                             ]),
@@ -2744,6 +2888,9 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
       // ㉖v327 面板关闭（含下滑 dismiss/返回键）即摘钩子：迟到异步不再触 setState
       sheetAlive = false;
       rebuild = null;
+      for (final c in qtyCtl.values) {
+        c.dispose(); // ㉖v333 筐数控制器随面板关闭统一释放
+      }
     });
   }
 

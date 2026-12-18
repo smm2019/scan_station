@@ -3830,6 +3830,10 @@ Future<Map?> bookingDlgOf(BuildContext ctx, String pn, String itemName,
   const baseOpts = <int>[0, 1, 2, 3, 5, 10]; // 常用档；数值不在档内=自定义档高亮
   final ctl = TextEditingController(
       text: baseOpts.contains(initQty) ? "" : (initQty > 0 ? "$initQty" : ""));
+  // v333：自定义档显式开关。旧版输入框仅在「qty 已是非档位正数」时渲染，而点「自定义」
+  // 又要从（尚不存在的）输入框取数——互为前提，首次点击永远无反应。改为点选即出输入框。
+  bool customMode = !baseOpts.contains(initQty) && initQty > 0;
+  String err = "";
   String fmtOff(int days) {
     final d = DateTime.now().add(Duration(days: days));
     return "${d.year.toString().padLeft(4, "0")}-${d.month.toString().padLeft(2, "0")}-${d.day.toString().padLeft(2, "0")}";
@@ -3838,7 +3842,6 @@ Future<Map?> bookingDlgOf(BuildContext ctx, String pn, String itemName,
   return showDialog<Map>(
       context: ctx,
       builder: (c2) => StatefulBuilder(builder: (bctx2, setSt2) {
-            final custom = !baseOpts.contains(qty) && qty > 0;
             final dueOpts = <List<String>>[
               ["", "不限"],
               [fmtOff(1), "明天"],
@@ -3871,21 +3874,24 @@ Future<Map?> bookingDlgOf(BuildContext ctx, String pn, String itemName,
                                 selectedColor: const Color(0xFFB2DFDB),
                                 onSelected: (_) => setSt2(() {
                                       qty = v;
+                                      customMode = false;
+                                      err = "";
                                       if (baseOpts.contains(v)) ctl.text = "";
                                     }));
                           }),
                           ChoiceChip(
                               label: const Text("自定义"),
-                              selected: custom,
+                              selected: customMode,
                               selectedColor: const Color(0xFFB2DFDB),
                               onSelected: (_) => setSt2(() {
+                                    customMode = true; // v333 点选即出输入框
+                                    err = "";
                                     final v =
                                         int.tryParse(ctl.text.trim()) ?? 0;
                                     if (v > 0) qty = v.clamp(1, 9999);
-                                    if (baseOpts.contains(qty)) ctl.text = "";
                                   })),
                         ]),
-                        if (custom) ...[
+                        if (customMode) ...[
                           const SizedBox(height: 6),
                           TextField(
                               controller: ctl,
@@ -3899,8 +3905,24 @@ Future<Map?> bookingDlgOf(BuildContext ctx, String pn, String itemName,
                                   border: OutlineInputBorder()),
                               onChanged: (v) {
                                 final n = int.tryParse(v.trim()) ?? 0;
-                                if (n > 0 && n <= 9999) setSt2(() => qty = n);
+                                setSt2(() {
+                                  if (n > 0 && n <= 9999) {
+                                    qty = n;
+                                    err = "";
+                                  } else {
+                                    err = v.trim().isEmpty
+                                        ? ""
+                                        : "筐数需为 1~9999 的整数";
+                                  }
+                                });
                               }),
+                          if (err.isNotEmpty)
+                            Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(err,
+                                    style: const TextStyle(
+                                        fontSize: 11,
+                                        color: Color(0xFFC62828)))),
                         ],
                         if (qty > 0) ...[
                           const SizedBox(height: 6),
@@ -3936,9 +3958,11 @@ Future<Map?> bookingDlgOf(BuildContext ctx, String pn, String itemName,
                         ],
                         const SizedBox(height: 2),
                         Text(
-                            qty > 0
-                                ? "来料入库累计到 $qty 筐后，按实际到料数自动开领料单并通知仓管${shortOk ? (due.isEmpty ? "；也可随时在「我的预约」手动不够数先开单" : "；超过期望日未凑够将按实际到料数先开单") : ""}"
-                                : "到料时站内通知你（纯提醒模式）",
+                            customMode && qty <= 0
+                                ? "请在上方输入自定义筐数，填写后可设置期望到货与自动开单"
+                                : qty > 0
+                                    ? "来料入库累计到 $qty 筐后，按实际到料数自动开领料单并通知仓管${shortOk ? (due.isEmpty ? "；也可随时在「我的预约」手动不够数先开单" : "；超过期望日未凑够将按实际到料数先开单") : ""}"
+                                    : "到料时站内通知你（纯提醒模式）",
                             style: const TextStyle(
                                 fontSize: 11, color: Colors.grey)),
                       ]))),
@@ -3950,6 +3974,15 @@ Future<Map?> bookingDlgOf(BuildContext ctx, String pn, String itemName,
                     style: FilledButton.styleFrom(
                         backgroundColor: const Color(0xFF00897B)),
                     onPressed: () {
+                      if (customMode) {
+                        final n = int.tryParse(ctl.text.trim()) ?? 0;
+                        if (n <= 0 || n > 9999) {
+                          setSt2(() =>
+                              err = "请先填写 1~9999 的自定义筐数");
+                          return;
+                        }
+                        qty = n;
+                      }
                       final q = qty.clamp(0, 9999);
                       Navigator.pop(c2, {
                         "qty": q,

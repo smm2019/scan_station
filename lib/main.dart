@@ -2005,6 +2005,27 @@ class _MainPageState extends State<MainPage>
     if (list.isEmpty) return;
     final sp = await SharedPreferences.getInstance();
     await _restoreBannerState(sp); // ㉖v99 首轮恢复持久去重态
+    // ㉖v333 标题表提升为函数局部：语音通道与横幅共用同一映射（原嵌在横幅分支内）
+    const _nt = {
+      "req_new": "📥 新领料单",
+      "req_timeout": "⏱ 领料超时",
+      "req_reassign": "🔄 转派通知",
+      "req_urge": "⏰ 催单提醒",
+      "req_arrive": "📍 到站提醒",
+      "req_accept": "🙋 接单动态",
+      "req_ready": "✅ 备齐提醒",
+      "req_ready_wh": "✅ 备齐动态",
+      "req_done": "📦 签收动态",
+      "req_confirm": "📦 签收动态",
+      "req_reject": "⛔ 拒单动态",
+      "req_cancel": "🚫 取消动态",
+      "req_flow": "🔄 流转动态",
+      "watch_in": "🔔 预约到料",
+      "stock_out": "⚠️ 断料预警",
+      "car_alarm": "🚨 车辆告警",
+      "transfer_done": "🛒 移库完成",
+      "night_digest": "🌙 夜间汇总"
+    };
     // ㉖v99 时刻闸：启动前的旧未读直接记为已见（消息中心仍可见、角标仍在），只弹启动后的新消息
     list.removeWhere((m) {
       final id = m["id"]?.toString() ?? "";
@@ -2029,6 +2050,34 @@ class _MainPageState extends State<MainPage>
       _bannerSeen = _bannerSeen.skip(_bannerSeen.length - 400).toSet();
       _bannerDirty = true;
     }
+    // ㉖v333 语音独立通道：旧版语音绑在横幅闸门内（静默档不读/每类每日一次/只读首条）→
+    // 「开了语音通知却没声音」。现与横幅解耦：总开关+类别白名单+订阅未关即读，
+    // 每轮最多3条、精简文案（标题+去括注长数字首句≤40字），串行朗读不叠音。
+    unawaited(() async {
+      try {
+        if (!await RemindPrefs.voiceNotifyOn()) return;
+        final sel = await RemindPrefs.voiceKinds();
+        final spoken = <Map>[];
+        for (final m in list) {
+          final key = RemindPrefs.keyOf(m["type"]?.toString() ?? "");
+          if (key == null || !sel.contains(key)) continue;
+          if (RemindPrefs.levelOfSp(sp, key) == 0) continue;
+          spoken.add(m);
+          if (spoken.length >= 3) break;
+        }
+        if (spoken.isEmpty) return;
+        for (final m in spoken) {
+          final k = m["type"]?.toString() ?? "";
+          final title = (_nt[k] ?? "领料提醒")
+              .replaceAll(RegExp(r'[^\u4e00-\u9fa5A-Za-z0-9，。：、 ]'), '')
+              .trim();
+          final body = NotifyService.briefVoice(
+              m["text"]?.toString() ?? "有新消息");
+          await NotifyService.speak('$title，$body')
+              .catchError((Object _) => false);
+        }
+      } catch (_) {}
+    }());
     // ㉖v53 三档分级：仅"弹横幅档"(=2)进横幅；静默档(=1)只更新角标不打扰，关闭档(=0)服务器不发
     int lvOf(Map m) {
       final key = RemindPrefs.keyOf(m["type"]?.toString() ?? "");
@@ -2066,34 +2115,9 @@ class _MainPageState extends State<MainPage>
     if (RemindPrefs.keyOf(kind) != null || kind == "inspect") {
       final rid = first["reqId"]?.toString() ?? "";
       final pno = first["partNo"]?.toString() ?? "";
-      const _nt = {
-        "req_new": "📥 新领料单",
-        "req_timeout": "⏱ 领料超时",
-        "req_reassign": "🔄 转派通知",
-        "req_urge": "⏰ 催单提醒",
-        "req_arrive": "📍 到站提醒",
-        "req_accept": "🙋 接单动态",
-        "req_ready": "✅ 备齐提醒",
-        "req_ready_wh": "✅ 备齐动态",
-        "req_done": "📦 签收动态",
-        "req_confirm": "📦 签收动态",
-        "req_reject": "⛔ 拒单动态",
-        "req_cancel": "🚫 取消动态",
-        "req_flow": "🔄 流转动态",
-        "watch_in": "🔔 预约到料",
-        "stock_out": "⚠️ 断料预警",
-        "car_alarm": "🚨 车辆告警",
-        "transfer_done": "🛒 移库完成",
-        "night_digest": "🌙 夜间汇总"
-      };
       unawaited(NotifyService.push(kind, _nt[kind] ?? "📦 领料提醒", text,
           payload: rid.isEmpty ? kind : (kind + "|" + rid)));
-      // ㉖v332 语音通知（设置可开关，默认关）：本轮弹横幅的消息朗读首条标题+正文，
-      // 与横幅同门槛（每类每日一次/静默档不读），车间不用掏手机也知道来了什么单
-      if (await RemindPrefs.voiceNotifyOn()) {
-        final title = (_nt[kind] ?? "领料提醒").replaceAll(RegExp(r'[^\u4e00-\u9fa5A-Za-z0-9，。：、 ]'), '').trim();
-        unawaited(NotifyService.speak('$title，$text').catchError((Object _) => false));
-      }
+      // ㉖v333 语音已移至独立通道（横幅闸门之前）：静默档/每日限次不再牵连语音
     }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(pop.length > 1 ? "$text（共 ${pop.length} 条新消息）" : text,
@@ -2515,8 +2539,13 @@ class _MainPageState extends State<MainPage>
   /// ㉖v120 recv=1：来料区登记模式——命中在库 NB04 行不豁免（重复登记照拦）
   /// ㉖v122 ret=1：生产退库模式——豁免"标签不可回收复用"拦与来料区源头闸（退料不经一楼）
   /// ㉖v198 reShelf=1：重新上架模式——人工搬到 CK 站台的地面框由 AGV 再上货架，豁免"已在库"拦（服务器只放账本行全在地面格的框）
+  /// ㉖v333 入库归属提醒暂存：labelCheck 返回的 claim（这框是谁领的料/谁预约的），
+  /// 仅二楼采集模式保存，入账成功后消费即清；每次查重开头先清，防上一框残留误提醒。
+  Map<String, dynamic>? _lastClaim;
+
   Future<bool> _globalDupCheck(String code,
       {bool recv = false, bool ret = false, bool reShelf = false}) async {
+    _lastClaim = null; // ㉖v333 每扫先清上一框归属
     final r =
         await AuthApi.labelCheck(code, recv: recv, ret: ret, reShelf: reShelf);
     if (r["net"] == true) {
@@ -2554,6 +2583,10 @@ class _MainPageState extends State<MainPage>
                 ));
       }
       return true;
+    }
+    // ㉖v333 放行前暂存归属：仅二楼采集模式（recv=来料登记/ret=退库 不算新入库归属场景）
+    if (r["ok"] == true && !recv && !ret && r["claim"] is Map) {
+      _lastClaim = Map<String, dynamic>.from(r["claim"] as Map);
     }
     if (r["ok"] != true || r["blockIn"] != true) return false;
     final reason = (r["reason"] ?? "该标签已存在").toString();
@@ -2783,6 +2816,29 @@ class _MainPageState extends State<MainPage>
       }
       if (!said && await AppSettings.getSoundEnabled()) {
         await SystemSound.play(SystemSoundType.click);
+      }
+      // ㉖v333 入库归属提醒：这框零件有开放领料单/预约（一楼 NB04 待转入）→ 入账成功即提示是谁的料。
+      // 语音跟随「采集播报」开关（与零件号播报同闸），不受通知白名单影响；横幅必出，消费即清。
+      final cl = _lastClaim;
+      _lastClaim = null;
+      if (cl != null && mounted) {
+        final by = (cl["by"] ?? "").toString();
+        final no = (cl["no"] ?? "").toString();
+        final watch = (cl["watch"] ?? "").toString();
+        final who = by.isNotEmpty ? by : watch;
+        if (who.isNotEmpty) {
+          final tip = by.isNotEmpty
+              ? "📍 这框是 $who 领的料${no.isNotEmpty ? "（单号 $no）" : ""}${watch.isNotEmpty ? "；$watch 已预约" : ""}，转入二楼后即可发料"
+              : "📍 这框是 $who 预约的料，转入二楼后即可发料";
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(tip),
+              backgroundColor: Colors.orange,
+              duration: const Duration(seconds: 5)));
+          if (await RemindPrefs.enabledByKey(RemindPrefs.kVoice)) {
+            await NotifyService.speak(
+                by.isNotEmpty ? "注意，这框是$who领的料" : "注意，这框是$who预约的料");
+          }
+        }
       }
     } catch (_) {}
   }
@@ -6549,6 +6605,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
   bool _vibration = true;
   bool _voice = true;
   bool _voiceNotify = false; // ㉖v332 语音通知（默认关）
+  Set<String> _voiceKindsSel = {}; // ㉖v333 语音通知类别白名单（_load 同步；空=全不读）
   // ㉖v53 三档：2=弹横幅+声音 1=静默进中心 0=关闭（默认值在 _load 按 RemindPrefs 兜底）
   int _nNew = 2,
       _nUrge = 2,
@@ -6676,6 +6733,9 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
       _rate = sp.getDouble('remind_speech_rate') ?? 0.55;
       _voiceNotify =
           sp.getBool(RemindPrefs.kVoiceNotify) ?? false; // ㉖v332 语音通知（默认关）
+      _voiceKindsSel = (sp.getStringList(RemindPrefs.kVoiceKinds) ??
+              RemindPrefs.voiceKindKeys)
+          .toSet(); // ㉖v333 缺省=全类别
       _loaded = true;
     });
     _notifGranted = await NotifyService.notificationsEnabled();
@@ -6928,9 +6988,68 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                       style: TextStyle(fontSize: 12)),
                   onChanged: (v) async {
                     await _setKey(RemindPrefs.kVoiceNotify, v);
-                    if (v)
-                      await NotifyService.speak("语音通知已开启，新消息到达时将自动朗读");
+                    if (v) {
+                      // ㉖v333 去卡顿：旧版 await 试听=界面线程同步等引擎加载+合成（数秒假死）。
+                      // 改即时回显+后台预热+不等待试听；模型缺失时预热顺带后台补装。
+                      unawaited(VoicePack.warmup());
+                      unawaited(NotifyService.speak("语音通知已开启")
+                          .catchError((Object _) => false));
+                      if (mounted)
+                        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                            content: Text("已开启：新消息到达将语音朗读（引擎后台准备中）"),
+                            backgroundColor: Colors.green,
+                            duration: Duration(seconds: 2)));
+                    }
                   })),
+          if (_voiceNotify) ...[
+            const SizedBox(height: 10),
+            Card(
+                child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text('语音通知范围（勾选的类别才朗读）',
+                              style: TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.w600)),
+                          const SizedBox(height: 4),
+                          const Text(
+                              '与横幅档位独立：静默档消息勾选后也会读；完全关闭的类别不读。不勾=全不读。',
+                              style:
+                                  TextStyle(fontSize: 11, color: Colors.grey)),
+                          const SizedBox(height: 6),
+                          Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final e in const [
+                                  [RemindPrefs.kNew, '新领料单'],
+                                  [RemindPrefs.kUrge, '催单'],
+                                  [RemindPrefs.kArrive, '到站催扫'],
+                                  [RemindPrefs.kResult, '结果动态'],
+                                  [RemindPrefs.kWatch, '预约到料'],
+                                  [RemindPrefs.kStock, '断料/缺料'],
+                                  [RemindPrefs.kCar, '车辆告警'],
+                                  [RemindPrefs.kInsp, '检验协助'],
+                                ])
+                                  FilterChip(
+                                      label: Text(e[1],
+                                          style: const TextStyle(fontSize: 12)),
+                                      selected: _voiceKindsSel.contains(e[0]),
+                                      selectedColor: const Color(0xFFB2DFDB),
+                                      onSelected: (on) async {
+                                        final s = {..._voiceKindsSel};
+                                        if (on)
+                                          s.add(e[0]);
+                                        else
+                                          s.remove(e[0]);
+                                        await RemindPrefs.setVoiceKinds(s);
+                                        if (mounted)
+                                          setState(() => _voiceKindsSel = s);
+                                      }),
+                              ]),
+                        ]))),
+          ],
           const SizedBox(height: 10),
           Card(
               child: ListTile(
