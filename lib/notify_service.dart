@@ -48,6 +48,16 @@ class NotifyService {
       FlutterLocalNotificationsPlugin();
   static final FlutterTts _tts = FlutterTts();
   static AudioPlayer? _digPlayer; // 拼播复用单例
+  // ㉖v335 拼播改常驻：旧 ReleaseMode.release 播完即释放原生播放器，下次 stop 打在已释放态
+  // 必报 -38（12-18 PDA-17977 现场实锤）。改 stop 模式：播完原生保持 prepared，stop/重播永远合法态。
+  static AudioPlayer _newDigPlayer() {
+    final p = AudioPlayer();
+    // 插件内部事件流的迟到原生错误在调用点 catchError 接不住——创建即挂接收者，只留痕不逃逸
+    p.onPlayerComplete.listen((_) {}, onError: (Object e) {
+      _audioErr(e);
+    });
+    return p;
+  }
   static bool _ttsReady = false;
   static bool _ttsTried = false;
   static int _nid = 0;
@@ -168,8 +178,8 @@ class NotifyService {
     if (await ttsAvailable()) {
       try {
         VoicePack.stop(); // v308防双播：清离线真人音残留
-        // ㉖v312 同步 try 接不住异步错误：拼播播放器是 ReleaseMode.release，播完即自动释放，
-        //   下次播报这里的 stop() 打在已释放播放器上必报 -38，旧写法 Future 无人接收→未捕获上报
+        // ㉖v312 同步 try 接不住异步错误：stop 的 Future 必须自带守卫。
+        //   ㉖v335 拼播已改 ReleaseMode.stop 常驻（播完不释放），stop 不再打在已释放态；守卫保留兜底
         _digPlayer?.stop().catchError((Object _) {});
         await _tts.setSpeechRate(await Reminds.speechRate());
         await _tts.stop();
@@ -380,12 +390,12 @@ class NotifyService {
       final dir = await getTemporaryDirectory();
       final wav = '${dir.path}/sp_${DateTime.now().microsecondsSinceEpoch}.wav';
       File(wav).writeAsBytesSync([...head.buffer.asUint8List(), ...body]);
-      final p = _digPlayer ??= AudioPlayer();
+      final p = _digPlayer ??= _newDigPlayer();
       // ㉖v312 同离线路径：stop 报 -38（已释放播放器）不得中断本次拼播（旧写法掉外层 catch 致整段静默）
       // ㉖v327 三步入串行队列+异步守卫：setReleaseMode 裸奔与重入竞态是 -38 逃逸源
       await _audioSerial(() async {
         await p.stop().catchError((Object _) {});
-        await p.setReleaseMode(ReleaseMode.release).catchError((Object e) {
+        await p.setReleaseMode(ReleaseMode.stop).catchError((Object e) { // ㉖v335 常驻不释放（旧 release 是 -38 根因）
           _audioErr(e);
         });
         unawaited(p.play(DeviceFileSource(wav)).catchError((Object e) {
@@ -553,7 +563,15 @@ class VoicePack {
   static bool _broken = false;
   static int _brokenAt = 0; // ㉖v333 标坏时刻：60秒后允许重试（瞬时抖动不该判死刑到重启）
   static String? _engVoice; // 当前引擎实例对应的音色（音色变化需重建）
-  static final AudioPlayer _player = AudioPlayer();
+  static final AudioPlayer _player = _newOfflinePlayer();
+  // ㉖v335 同拼播：插件内部事件流迟到原生错误调用点接不住，创建即挂接收者
+  static AudioPlayer _newOfflinePlayer() {
+    final p = AudioPlayer();
+    p.onPlayerComplete.listen((_) {}, onError: (Object e) {
+      _audioErr(e);
+    });
+    return p;
+  }
 
   static Future<String> dirPath([String? vid]) async {
     vid ??= await voiceId();
