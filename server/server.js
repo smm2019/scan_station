@@ -1899,6 +1899,21 @@ async function mesProxyFn(path, query, method, body) {
   if (r.ok) r.src = 'pda';
   return r;
 }
+// ㉖v335 MES 连接状态真实化：60 秒缓存探活（只读 GetOnhandQtyPage length=1），供 sysstatus/凭证卡诚实灯。
+// 旧灯按「有票/票龄<10h」判绿——MES 连不上也显示已登录（12-18 用户实锤）。探测不主动登录（防登录风暴互踢），
+// 无票=unknown 如实标；auth 失效=authFail；网络错= unreachable。结果只含状态与错误摘要，零凭据。
+let _mesProbe = { at: 0, st: 'unknown', err: '', host: '' };
+async function mesProbe() {
+  const now = Date.now();
+  if (now - _mesProbe.at < 60000) return _mesProbe;
+  const c = _mesAccOn() ? { host: db.mesAccConfig.host, port: db.mesAccConfig.port, token: (_mesTk && _mesTkFp === _mesAccFp()) ? _mesTk : '', moduleId: _mesModuleId, orgId: _mesOrgId } : (db.mesCred || null);
+  const host = c ? String(c.host || '') + ':' + String(c.port || '80') : '';
+  if (!c || !host) { _mesProbe = { at: now, st: 'none', err: '', host: '' }; return _mesProbe; }
+  if (!c.token) { _mesProbe = { at: now, st: 'unknown', err: _mesAccOn() ? ('专用账号暂不可用：' + (_mesLastErr || '登录冷却中')) : '无票', host }; return _mesProbe; }
+  const r = await _mesCall(c, '/api/logistics/inv/GetOnhandQtyPage', { start: 0, length: 1, wareHouse: '', mitemCode: '', mitemName: '', partCode: '', itemCode: '' });
+  _mesProbe = { at: now, st: r.ok ? 'ok' : (r.code === 'mes_auth' ? 'authFail' : 'unreachable'), err: r.ok ? '' : String(r.msg || '').slice(0, 120), host };
+  return _mesProbe;
+}
 // 全量预取 MES 库存明细（导出与三方对账共用）：㉖v279 升级为带 5 分钟缓存的 mesRows——
 // 实测单页 1000 行仅 267ms、全库 1974 行 2 页<1秒；而 MES 接口不支持按项目筛选（实测忽略项目参数）、
 // 仓库只认代码精确匹配（A101 生效，成品仓/中文名均 0 行）→ 项目/组合筛选只能全量拉回本地做。
@@ -8188,7 +8203,7 @@ return send(res, 200, {
       //   只存不回显、不入活动流（凭据不入流铁律）；上报/清除限仓管+管理员。
       if (p === '/api/mes/cred') {
         if (u.role !== 'warehouse' && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅仓管员/管理员可管理 MES 凭证' });
-        if (req.method === 'GET') { const c = db.mesCred, _ac = db.mesAccConfig; return send(res, 200, { ok: true, has: !!(c && c.token), host: c ? String(c.host || '') + ':' + String(c.port || '') : '', by: c ? c.by : '', at: c ? c.at : 0, acc: _mesAccOn() ? { on: true, host: String(_ac.host || '') + ':' + String(_ac.port || '80'), account: String(_ac.account || ''), tkAgeMin: (_mesTk && _mesTkFp === _mesAccFp()) ? Math.round((Date.now() - _mesTkAt) / 60000) : -1, okAt: _mesOkAt, loginFailGapS: (_mesLoginFailAt && Date.now() - _mesLoginFailAt < 180000) ? Math.ceil((180000 - (Date.now() - _mesLoginFailAt)) / 1000) : 0, lastErr: _mesLastErr } : { on: false } }); } // 绝不回显 token
+        if (req.method === 'GET') { const c = db.mesCred, _ac = db.mesAccConfig; const _mp = await mesProbe(); /* ㉖v335 卡灯按实测不按票龄 */ return send(res, 200, { ok: true, probe: { st: _mp.st, err: _mp.err, host: _mp.host, at: _mp.at }, has: !!(c && c.token), host: c ? String(c.host || '') + ':' + String(c.port || '') : '', by: c ? c.by : '', at: c ? c.at : 0, acc: _mesAccOn() ? { on: true, host: String(_ac.host || '') + ':' + String(_ac.port || '80'), account: String(_ac.account || ''), tkAgeMin: (_mesTk && _mesTkFp === _mesAccFp()) ? Math.round((Date.now() - _mesTkAt) / 60000) : -1, okAt: _mesOkAt, loginFailGapS: (_mesLoginFailAt && Date.now() - _mesLoginFailAt < 180000) ? Math.ceil((180000 - (Date.now() - _mesLoginFailAt)) / 1000) : 0, lastErr: _mesLastErr } : { on: false } }); } // 绝不回显 token
         if (req.method === 'POST') {
           const b = await readBody(req);
           if (b.clear === true) { delete db.mesCred; mesRowsInvalidate(); save(); try { pushOps(u, 'MES凭证清除', 'mes', '三方对账凭证已清除（Token 不入库外泄）'); } catch (_) {} return send(res, 200, { ok: true, has: false }); } // ㉖v279 清凭证作废缓存：否则清了仍读缓存5分钟=误判"无凭证也能查"
@@ -9160,7 +9175,9 @@ return send(res, 200, {
             pushSt.lastSec = _pushHb.at ? Math.round((nowMs - _pushHb.at) / 1000) : -1;
           }
         } catch (_) {}
-        return send(res, 200, { ok: true, cfgRev: db.cfgRev || 0, rcs: { cfg: rcsCfg, ok: rcsCfg && rcsAge >= 0 && rcsAge < 120, lastSec: rcsAge, host: rcsCfg ? String(db.rcsConfig.host || "") : "" }, wmas: { cfg: !!(db.wmasConfig && db.wmasConfig.host), host: !!(db.wmasConfig && db.wmasConfig.host) ? String(db.wmasConfig.host || '').replace(/^https?:\/\//, '') : '', ok: wmOk && !wmDown, login: wmOk, down: wmDown, lastSec: wmAge }, push: pushSt }); // ㉖v224 cfgRev=网页 WMAS 凭证面板的乐观锁基线（cfgGuard 对不带 baseRev 直接放行=静默互盖，面板必须带）；v224b wmas.host=脱协议头主机名仅供面板带出，账号/密码仍不回显零泄露；㉖v298 push=推送中心健康（只下发状态与脱协议头地址，pushKey 零下发）
+        let mesSt = { cfg: false, ok: false, st: 'none', host: '', err: '', lastSec: -1 }; // ㉖v335 MES 诚实灯（60秒缓存探活）
+        try { const mp = await mesProbe(); mesSt = { cfg: mp.st !== 'none', ok: mp.st === 'ok', st: mp.st, host: mp.host, err: mp.err, lastSec: mp.at ? Math.round((nowMs - mp.at) / 1000) : -1 }; } catch (_) {}
+        return send(res, 200, { ok: true, cfgRev: db.cfgRev || 0, mes: mesSt, rcs: { cfg: rcsCfg, ok: rcsCfg && rcsAge >= 0 && rcsAge < 120, lastSec: rcsAge, host: rcsCfg ? String(db.rcsConfig.host || "") : "" }, wmas: { cfg: !!(db.wmasConfig && db.wmasConfig.host), host: !!(db.wmasConfig && db.wmasConfig.host) ? String(db.wmasConfig.host || '').replace(/^https?:\/\//, '') : '', ok: wmOk && !wmDown, login: wmOk, down: wmDown, lastSec: wmAge }, push: pushSt }); // ㉖v224 cfgRev=网页 WMAS 凭证面板的乐观锁基线（cfgGuard 对不带 baseRev 直接放行=静默互盖，面板必须带）；v224b wmas.host=脱协议头主机名仅供面板带出，账号/密码仍不回显零泄露；㉖v298 push=推送中心健康（只下发状态与脱协议头地址，pushKey 零下发）
       }
       // ---- ㉖① 标签全局查重：采集入库/出库/AGV 前预检（任何批次命中即拦）----
       if (req.method === 'GET' && p === '/api/label/check') {
