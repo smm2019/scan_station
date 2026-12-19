@@ -106,6 +106,20 @@ jobs:
       - name: Build Release APK
         run: flutter build apk --release --no-tree-shake-icons
 
+      # ㊱v336 出包版本硬核验：APK 内 versionCode 必须等于 pubspec build——
+      # 12-19 实锤旧本地包(vc=239)被错标 251 经发布台上传，手机装 250 遭降级拦截。
+      # 构建链自身也可能因 local.properties 陈旧注入错版本（本机曾见 221），此闸在产物上传前兜底。
+      - name: Verify APK versionCode matches pubspec (v336)
+        run: |
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort | tail -1)
+          if [ -z "$AAPT" ]; then echo "::error::aapt2 not found"; exit 1; fi
+          BADGE=$("$AAPT" dump badging build/app/outputs/apk/release/app-release.apk)
+          echo "$BADGE" | head -2
+          VC=$(echo "$BADGE" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          WANT=$(sed -n 's/^version: *[0-9.]*+\([0-9]*\).*/\1/p' pubspec.yaml | head -1)
+          if [ -z "$VC" ] || [ "$VC" != "$WANT" ]; then echo "::error::APK versionCode=$VC != pubspec build=$WANT（疑似陈旧 local.properties 注入错版本）"; exit 1; fi
+          echo "APK versionCode=$VC == pubspec build=$WANT ✓"
+
       - name: Upload Artifact APK
         uses: actions/upload-artifact@v4
         with:

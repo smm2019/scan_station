@@ -11568,17 +11568,26 @@ return send(res, 200, {
         req.pipe(ws);
         ws.on('finish', () => {
           if (aborted || size < 1000) { try { fs.unlinkSync(tmp); } catch (_) {} return send(res, 400, { ok: false, msg: aborted ? '超过200MB上限' : '空文件' }); }
+          // ㊱v336 包内版本核验（先验后落盘）：申报 version/build 必须与 APK 清单一致，否则 400 拒收——
+          // 堵住"旧本地包错标新版本号"通道（12-19 实锤：239 旧包被标 251 发布，手机装 250 遭降级拦截）
+          const inner = apkInnerVer(tmp);
+          if (!inner) { try { fs.unlinkSync(tmp); } catch (_) {} return send(res, 400, { ok: false, msg: '包内版本核验失败：无法解析 AndroidManifest（不是有效安卓安装包），已拒绝落盘' }); }
+          if (inner.versionCode !== build || (inner.versionName && inner.versionName !== version)) {
+            try { fs.unlinkSync(tmp); } catch (_) {}
+            pushOps(u, '发布APK拒收', 'v' + version + '+' + build, '包内实为 v' + (inner.versionName || '?') + '+' + inner.versionCode + '（疑似拿错旧包）');
+            return send(res, 400, { ok: false, msg: '包内版本与申报不一致：包内实为 v' + (inner.versionName || '?') + '+' + inner.versionCode + '，申报 v' + version + '+' + build + '。请改用本次 CI 构建产物（勿用本地旧包），已拒绝落盘' });
+          }
           // ㉖v94g 版本化文件名落盘：Windows 下若正有 PDA 下载 app-release.apk（读句柄占用），rename 覆盖同名必 EPERM（10/24 发布台"落盘失败"根因）
           let prevFile = ''; try { prevFile = JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')).file || ''; } catch (_) {}
           const fin = path.join(dir, 'app-release-' + version + '-' + build + '.apk');
           try {
             fs.renameSync(tmp, fin);
-            fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ version, build, size, file: path.basename(fin), at: new Date().toISOString() }, null, 2));
+            fs.writeFileSync(path.join(dir, 'version.json'), JSON.stringify({ version, build, size, file: path.basename(fin), at: new Date().toISOString(), innerVc: inner.versionCode }, null, 2)); // ㊱v336 增 innerVc 供核对（只增字段，PDA/控制台读 build 不受影响）
           } catch (e) { try { fs.unlinkSync(tmp); } catch (_) {} return send(res, 500, { ok: false, msg: '落盘失败:' + e.message }); }
           if (prevFile && prevFile !== path.basename(fin)) { try { fs.unlinkSync(path.join(dir, prevFile)); } catch (_) {} } // 尽力删上一版，正被下载则静默跳过不影响发布
-          pushOps(u, '发布APK', 'v' + version + '+' + build, (size / 1048576).toFixed(1) + 'MB');
-          console.log(`[publish] ${u.name} 发布 v${version}+${build} ${(size / 1048576).toFixed(1)}MB`);
-          return send(res, 200, { ok: true, msg: `已发布 v${version}+${build}（${(size / 1048576).toFixed(1)}MB）`, version, build, size });
+          pushOps(u, '发布APK', 'v' + version + '+' + build, (size / 1048576).toFixed(1) + 'MB · 包内vc=' + inner.versionCode); // ㊱v336 det 带包内版本，事后可审计
+          console.log(`[publish] ${u.name} 发布 v${version}+${build} ${(size / 1048576).toFixed(1)}MB（包内vc=${inner.versionCode} 核验一致）`);
+          return send(res, 200, { ok: true, msg: `已发布 v${version}+${build}（${(size / 1048576).toFixed(1)}MB · 包内版本核验一致）`, version, build, size });
         });
         ws.on('error', (e) => { try { fs.unlinkSync(tmp); } catch (_) {} return send(res, 500, { ok: false, msg: '写入失败:' + e.message }); });
         return;
@@ -11597,6 +11606,86 @@ setInterval(() => {
   Object.keys(db.sessions).forEach(t => { if (now - db.sessions[t].lastSeen > SESSION_TTL_MS) { delete db.sessions[t]; n++; } });
   if (n) save();
 }, 10 * 60 * 1000).unref();
+
+// ================= ㊱v336 APK 包内版本核验（发布台防错标） =================
+// 12-19 实锤：发布台 app-release-1.0.0-251.apk 申报 build=251，包内 versionCode 实为 239——
+// 同一个旧本地构建包被反复错标上传（ops：12-15"240"/12-18"250"/12-19"251"三条 det 同为 70.2MB）。
+// 手机已装真 250 → 装"251"触发 Android 降级拦截（INSTALL_FAILED_VERSION_DOWNGRADE，vivo 提示
+// "已在此手机上安装更高版本的应用"）。旧上传口只信 URL 申报参数不验包，此处补闸：
+// 落盘前解析包内 AndroidManifest 的 versionCode/versionName，与申报不一致一律 400 拒收；
+// CI 侧另有 aapt2 出包核验（build_apk.yml），双保险。
+// AXML 解析要点（12-19 手工+pyaxmlparser 双解析器实测）：字符串池按 UTF-16（u16 长度前缀，
+// ≥0x8000 为双 u16 长）；START_ELEMENT 元素体在 chunk+16，属性基址=chunk+16+attrStart，
+// 每属性 20B：ns/name/raw 各 u32 + (size u16,res0 u8,type u8) + data u32；type=0x10 整型、0x03 字符串池索引。
+// ㊱v336-AXML-BEGIN（测试 test_apkver_v336.js 按此对标记 vm 抽取，勿改标记文案）
+function axmlVersionCode(buf) {
+  try {
+    if (!buf || buf.length < 16 || buf.readUInt16LE(0) !== 0x0003) return null;
+    let pos = 8; const strings = [], resIds = []; let vc = null, vn = null;
+    const rdStr = (q) => { let l = buf.readUInt16LE(q); q += 2; if (l & 0x8000) { l = ((l & 0x7fff) << 16) | buf.readUInt16LE(q); q += 2; } return buf.toString('utf16le', q, q + l * 2); };
+    while (pos + 8 <= buf.length) {
+      const type = buf.readUInt16LE(pos), size = buf.readUInt32LE(pos + 4);
+      if (size < 8 || pos + size > buf.length) break;
+      if (type === 0x0001) { /* STRING_POOL：偏移相对 stringsStart（chunk 起点+ss） */
+        const n = buf.readUInt32LE(pos + 8), ss = buf.readUInt32LE(pos + 20);
+        for (let i = 0; i < n; i++) strings.push(rdStr(pos + ss + buf.readUInt32LE(pos + 28 + i * 4)));
+      } else if (type === 0x0180) { /* RESOURCE_MAP：字符串索引→安卓属性资源 id */
+        for (let i = 0; i + 4 <= size - 8; i += 4) resIds.push(buf.readUInt32LE(pos + 8 + i));
+      } else if (type === 0x0102) { /* START_ELEMENT */
+        const nameIdx = buf.readUInt32LE(pos + 20);
+        if (strings[nameIdx] === 'manifest') {
+          const aStart = buf.readUInt16LE(pos + 24), aSize = buf.readUInt16LE(pos + 26) || 20, aCount = buf.readUInt16LE(pos + 28);
+          for (let i = 0; i < aCount; i++) {
+            const a = pos + 16 + aStart + i * aSize;
+            if (a + 20 > buf.length) break;
+            const an = buf.readUInt32LE(a + 4), dt = buf.readUInt8(a + 15), dv = buf.readUInt32LE(a + 16);
+            if ((strings[an] === 'versionCode' || resIds[an] === 0x0101021b) && dt === 0x10) vc = dv;
+            if ((strings[an] === 'versionName' || resIds[an] === 0x0101021c) && dt === 0x03) vn = strings[dv] || null;
+          }
+          if (vc != null) break;
+        }
+      }
+      pos += size;
+    }
+    return vc == null ? null : { versionCode: vc, versionName: vn };
+  } catch (_) { return null; }
+}
+function apkInnerVer(file) {
+  /* 只读 zip 中央目录定位 AndroidManifest.xml（STORE/DEFLATE 均支持），不整包解压、不改文件 */
+  let fd = null;
+  try {
+    const zlib = require('zlib');
+    fd = fs.openSync(file, 'r');
+    const st = fs.fstatSync(fd);
+    const tailLen = Math.min(st.size, 65557 + 22);
+    const tail = Buffer.alloc(tailLen);
+    fs.readSync(fd, tail, 0, tailLen, st.size - tailLen);
+    let e = -1;
+    for (let i = tailLen - 22; i >= 0; i--) { if (tail.readUInt32LE(i) === 0x06054b50) { e = i; break; } }
+    if (e < 0) return null;
+    const cdOff = tail.readUInt32LE(e + 16), cdNum = tail.readUInt16LE(e + 10);
+    let p = cdOff; const hdr = Buffer.alloc(46);
+    for (let i = 0; i < cdNum; i++) {
+      fs.readSync(fd, hdr, 0, 46, p);
+      if (hdr.readUInt32LE(0) !== 0x02014b50) return null;
+      const nLen = hdr.readUInt16LE(28), xLen = hdr.readUInt16LE(30), cLen = hdr.readUInt16LE(32), lo = hdr.readUInt32LE(42);
+      const nm = Buffer.alloc(nLen); fs.readSync(fd, nm, 0, nLen, p + 46);
+      if (nm.toString('utf8') === 'AndroidManifest.xml') {
+        const lh = Buffer.alloc(30); fs.readSync(fd, lh, 0, 30, lo);
+        if (lh.readUInt32LE(0) !== 0x04034b50) return null;
+        const method = lh.readUInt16LE(8), cSize = lh.readUInt32LE(18);
+        const dataAt = lo + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
+        if (cSize > 8 * 1048576) return null;
+        const raw = Buffer.alloc(cSize); fs.readSync(fd, raw, 0, cSize, dataAt);
+        const xml = method === 8 ? zlib.inflateRawSync(raw) : (method === 0 ? raw : null);
+        return xml ? axmlVersionCode(xml) : null;
+      }
+      p += 46 + nLen + xLen + cLen;
+    }
+    return null;
+  } catch (_) { return null; } finally { if (fd != null) try { fs.closeSync(fd); } catch (_) {} }
+}
+// ㊱v336-AXML-END
 
 // ================= RCS(哈工库讯AGV) 轮询：站台状态 + 到站催扫 =================
 // 配置在PDA「AGV调度系统设置」保存后由App同步过来；60秒拉一次任务表。
