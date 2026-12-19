@@ -3860,6 +3860,126 @@ const NTYPE = { req_new: 'req_new', req_timeout: 'req_new', req_reassign: 'req_n
 // ㉖v174 事故复盘六问：mechanism（什么机制让它溜过去）为用户点名强制栏，与其余五问同为必填
 const INC_FIELDS = ['title', 'what', 'impact', 'whyRoot', 'mechanism', 'fix', 'prevent'];
 const INC_LABEL = { title: '事故标题', what: '发生了什么', impact: '影响范围', whyRoot: '直接根因', mechanism: '什么机制让它溜过去（防线为何没拦住）', fix: '本次怎么修的', prevent: '同类怎么防（机制层面）' };
+// ㊱v337-VOICE-BEGIN（测试 test_voice_v337.js 按此对标记 vm 抽取，勿改标记文案）
+// ㊱v337 语音通知「谁干了什么」：服务端在通知诞生点提炼一句人话（≤24字），随通知下发 voice 字段，
+// PDA 优先朗读它（旧包/未匹配类型回退端上精简）。单号/零件号/明细不进语音——车间听事即可，详情看消息中心。
+function voiceLine(type, text, reqId) {
+  try {
+    const t = String(text || '');
+    const nm = '[\\u4e00-\\u9fa5A-Za-z0-9·]{1,12}'; // 人名（中文/英文名；贪婪+后随固定锚点定界——非贪婪会把"赵六"吞成"赵"，12-19 测试实锤）
+    const g = (re) => { const m = new RegExp(re).exec(t); return m ? m[1] : ''; };
+    const rq = reqId ? (db.requisitions || []).find((r) => r.id === reqId) : null;
+    const rr = (rq && rq.rush === true) || /急料|🔥/.test(t) ? '急料' : '';
+    let s = null;
+    if (type === 'req_new' || type === 'req_rush') {
+      if (/无人接单/.test(t)) s = '急料单无人接单，请优先处理';
+      else if (/已放开/.test(t)) s = '领料单已放开，可接单';
+      else if (/预约不够数先开单|预约到齐自动开单/.test(t)) s = '预约到料，已自动开领料单';
+      else if (/请优先备料/.test(t)) s = '急料单待备料，请优先处理';
+      else { const w = (rq && rq.byName) || g('(' + nm + ')\\s*(?:提交了领料单|指定你备料)'); s = w ? w + '下了' + rr + '领料单' + (/指定你备料/.test(t) ? '，指定你备料' : '') : '新' + rr + '领料单待接单'; }
+    } else if (type === 'req_accept') {
+      const w = g('已由\\s*(' + nm + ')\\s*接单');
+      s = w ? w + '接单备料了' : '领料单已有人接单';
+    } else if (type === 'req_ready' || type === 'req_ready_wh') {
+      if (/急货入库提醒/.test(t)) s = '你缺的零件到货了，可安排领用';
+      else if (/0 发料空转/.test(t)) s = '领料单零发料，请核对';
+      else { const w = g('被\\s*(' + nm + ')\\s*(?:强制)?标记备齐'); s = w ? w + '标记备齐，请签收' : '领料单备好了，请签收'; }
+    } else if (type === 'req_done' || type === 'req_confirm') {
+      const w = g('(' + nm + ')\\s*已签收');
+      s = w ? w + '签收了领料单' : '领料单已签收';
+    } else if (type === 'req_cancel') {
+      const w = g('(' + nm + ')\\s*(?:取消了|关闭了)领料单');
+      s = w ? w + (/关闭了/.test(t) ? '关闭了领料单' : '取消了领料单') : '领料单已取消';
+    } else if (type === 'req_reject') {
+      const w = g('被\\s*(' + nm + ')\\s*拒绝');
+      s = w ? w + '拒绝了你的领料单' : '领料单被拒绝';
+    } else if (type === 'req_urge') {
+      const w = g('(' + nm + ')\\s*(?:催备料|催接单)');
+      s = w ? w + (/催备料/.test(t) ? '催备料了' : '催接单了') : '有人催单，请优先处理';
+    } else if (type === 'req_timeout') {
+      s = '领料单超时未接单，已放开';
+    } else if (type === 'req_reassign') {
+      if (/请勿再备料/.test(t)) { const w = g('已由\\s*(' + nm + ')\\s*接单'); s = w ? w + '接了你被指定的单' : '你被指定的单已有人接'; }
+      else { const w = g('转派给\\s*(' + nm + ')'); s = w ? '领料单转派给' + w + '了' : '领料单已转派'; }
+    } else if (type === 'req_flow') {
+      if (/退回继续备料/.test(t)) { const w = g('被\\s*(' + nm + ')\\s*退回'); s = w ? w + '退回了单，继续备料' : '领料单被退回继续备料'; }
+      else if (/已关闭/.test(t)) s = '你的领料单已关闭';
+      else if (/已退回/.test(t)) s = '有框已退回货架';
+      else if (/已归位/.test(t)) s = '检验框已归位';
+      else if (/闭环/.test(t)) s = '检验单已闭环';
+      else if (/人工收口/.test(t)) s = '拉下架已人工收口';
+    } else if (type === 'req_arrive') {
+      if (/到站催扫/.test(t)) s = rr ? '急料框到站超时，请快扫码' : '框到站超时未扫码，请处理';
+      else if (/AGV任务超时/.test(t)) s = 'AGV任务超时，请核查';
+      else if (/交管堵点/.test(t)) s = 'AGV通道被堵，请查看';
+      else if (/低电提醒/.test(t)) s = 'AGV电量低，请安排充电';
+      else if (/盘点催办/.test(t)) s = '盘点框到站，请扫码核对';
+      else if (/返架提醒/.test(t)) s = '有框返架，请留意';
+      else if (/退回联动/.test(t)) s = '叫车撤销被拒，请人工送回';
+    } else if (type === 'watch_in') {
+      if (/已为你开领料单/.test(t)) s = /不够数先开单/.test(t) ? '预约到料，已先开领料单' : '预约到齐，已自动开领料单';
+      else if (/预约达成但已有未完结领料单/.test(t)) s = '预约到齐，已有在办单未重复开';
+      else if (/预约达成/.test(t)) s = /不自动开单/.test(t) ? '预约到齐，请自行开单' : '预约到齐，已转告仓管备料';
+      else if (/预约逾期/.test(t)) s = '预约逾期未到齐，请处理';
+      else if (/滞留提醒/.test(t)) s = '来料区有框滞留，请核对';
+      else if (/预约到货/.test(t)) s = g('(' + nm + ')\\s*预订的零件') ? g('(' + nm + ')\\s*预订的零件') + '预约的料到了' : '预约的料到了，请备料';
+      else if (/预约到料/.test(t)) s = '你预约的料到了';
+      else if (/预约进度/.test(t)) s = '预约到料有进展';
+    } else if (type === 'stock_out') {
+      if (/来料区直调出库/.test(t)) s = '有框未上楼即出库，请核对';
+      else if (/同托另有标签/.test(t)) s = '同托有标签未随单出库';
+      else { const p = g('零件\\s*([A-Za-z0-9\\-]{3,20})\\s*在架已清零'); s = p ? '零件' + p + '断料了，请补货' : '有零件断料，请补货'; }
+    } else if (type === 'ghost_out') {
+      if (/账实自检/.test(t)) s = '账实自检发现异常，请核对';
+      else if (/入库丢单/.test(t)) s = '入库丢单，请回台站核对';
+      else if (/粗码未上账/.test(t)) s = '有框未上账，请补登记';
+      else if (/未上账滞留/.test(t)) s = '扫码未上账滞留，请处理';
+      else if (/推送异常/.test(t)) s = '设备账本推送异常，请报修';
+      else if (/库存自检/.test(t)) s = '一格多托异常，请核对';
+      else if (/幽灵出库/.test(t)) s = '幽灵出库，请核对补账';
+    } else if (type === 'car_alarm') {
+      if (/车辆告警/.test(t)) { const c = g('🚨\\s*(\\S+?)\\s*车辆告警') || 'AGV'; s = c + '车辆告警，请查看'; }
+      else if (/急停告警/.test(t)) s = 'AGV急停无人认领，请处理';
+      else if (/告警已恢复/.test(t)) s = 'AGV告警已恢复';
+      else if (/已认领处理/.test(t)) { const w = g('(' + nm + ')\\s*已认领处理'); s = w ? w + '认领了AGV告警' : 'AGV告警已有人认领'; }
+      else if (/调度服务已恢复/.test(t)) s = 'WMAS调度服务已恢复';
+      else if (/探活失败/.test(t)) s = 'WMAS调度掉线，叫车不可用';
+    } else if (type === 'wmas_auth') {
+      s = 'WMAS凭证失效，请重新保存配置';
+    } else if (type === 'inspect') {
+      if (/检验协助催办/.test(t)) s = /归位/.test(t) ? '检验催归位，请协助' : '检验催下架，请协助';
+      else if (/退货催办/.test(t)) s = '退货压站台，请出库处理';
+      else if (/检验判退货/.test(t)) s = '检验判退货，请处理';
+      else if (/检验不合格/.test(t)) s = '检验不合格，请关注';
+      else if (/已出结论/.test(t)) s = '检验出结论，请协助归位';
+      else if (/人工收口/.test(t)) s = '检验工单已人工收口';
+      else { const w = g('(' + nm + ')\\s*(?:申请下架|已协助下架|已协助归位|撤销了|已取消)');
+        if (w && /申请下架/.test(t)) s = w + '请求检验协助';
+        else if (w && /已协助下架/.test(t)) s = w + '协助下架了';
+        else if (w && /已协助归位/.test(t)) s = w + '协助归位了';
+        else if (w && /撤销了/.test(t)) s = w + '撤销了归位任务';
+        else if (w && /已取消/.test(t)) s = w + '取消了检验工单';
+        else s = '检验有动态'; }
+    } else if (type === 'transfer_done') {
+      s = '移库任务完成了';
+    } else if (type === 'shortage') {
+      const w = g('缺料反馈：[^（]*（(' + nm + ')');
+      s = w ? w + '反馈了缺料' : '收到缺料反馈';
+    } else if (type === 'shortage_done') {
+      if (/核销|已到料/.test(t)) s = '缺料已到料，反馈闭环';
+      else if (/认领/.test(t)) s = '缺料反馈已有人认领';
+    } else if (type === 'freeze_out') {
+      if (/触发逾期签收冻结/.test(t)) { const w = g('(' + nm + ')\\s*触发逾期签收冻结'); s = w ? w + '逾期签收被冻结下单' : '有人逾期签收被冻结'; }
+      else s = '逾期签收已冻结下单，请签收';
+    } else if (type === 'sys_err') {
+      if (/PDA拦截上报/.test(t)) s = 'PDA有拦截上报，请查看';
+    }
+    if (!s) return ''; // 未匹配类型：端上回退旧精简逻辑
+    s = s.replace(/[^\u4e00-\u9fa5A-Za-z0-9，。]/g, ''); // 语音只留可朗读字符
+    return s.length > 24 ? s.slice(0, 24) : s;
+  } catch (_) { return ''; }
+}
+// ㊱v337-VOICE-END
 function notify(toUserId, type, text, reqId, opts) {
   // ㉖v151 opts.solo=逐单独立成条，不参与同类聚合/限流合并：账实点名类告警（幽灵出库/来料区直调/同托兄弟码）
   // 每条都带具体单号与标签清单，被"等 N 条，已合并"吞掉文本就等于没告警——仓管看到合并条无从处置
@@ -3891,6 +4011,7 @@ function notify(toUserId, type, text, reqId, opts) {
         const n = (last.n || 1) + 1; last.n = n; last.at2 = now;
         const base = db.notifications[idx].text.replace(/（等 \d+ 条，已合并）$/, '');
         db.notifications[idx].text = base + '（等 ' + n + ' 条，已合并）';
+        db.notifications[idx].voice = ''; // ㊱v337 合并后原短句已失真：清空让端上回退读合并文案
         // ㉖v98c 合并静默化：不再刷新时间、不再标未读、不再SSE推送——手机不会把旧告警以"现在"重弹；条数与明细在消息列表可见
         return;
       }
@@ -3902,16 +4023,18 @@ function notify(toUserId, type, text, reqId, opts) {
         const n = (newest._mn || 1) + 1; newest._mn = n;
         const base = newest.text.replace(/（等 \d+ 条，已合并）$/, '');
         newest.text = base + '（等 ' + n + ' 条，已合并）'; // ㉖v98c 限流合并同样静默化：不刷时间不标未读不再推（防风暴时连环弹"现在"）
+        newest.voice = ''; // ㊱v337 同聚合分支：合并后清空短句防失真
         return;
       }
     }
     const id = newId('n');
-    db.notifications.push({ id, to: toUserId, type, text, reqId: reqId || '', time: new Date().toISOString(), read: false });
+    const vl = voiceLine(type, text, reqId); // ㊱v337 语音短句（空串=端上回退旧精简）
+    db.notifications.push({ id, to: toUserId, type, text, reqId: reqId || '', time: new Date().toISOString(), read: false, voice: vl });
     _nq.set(key, { id, at: now, at2: now, n: 0 });
     if (_nq.size > 300) _nq.delete(_nq.keys().next().value); // ㉖v98c 车辆告警键含随机后缀，滚动清理防内存缓涨
     if (db.notifications.length > P().notifKeep) db.notifications = db.notifications.slice(-P().notifKeep); // ㉖ 保留条数可调（原硬编码500）
-    try { const uu = db.users.find((x) => x.id === toUserId); sseSend({ t: 'notif', to: toUserId, who: uu ? uu.name : toUserId, type, text, reqId: reqId || '' }); } catch (_) {}
-    pushHubForward({ id, to: toUserId, type, text, reqId: reqId || '', time: new Date().toISOString(), read: false }); // ㉖v291 转发推送中心（开关关/不可达=静默跳过）
+    try { const uu = db.users.find((x) => x.id === toUserId); sseSend({ t: 'notif', to: toUserId, who: uu ? uu.name : toUserId, type, text, reqId: reqId || '', voice: vl }); } catch (_) {}
+    pushHubForward({ id, to: toUserId, type, text, reqId: reqId || '', time: new Date().toISOString(), read: false, voice: vl }); // ㉖v291 转发推送中心（开关关/不可达=静默跳过）
   } catch (_) {}
 }
 // ㉖v291 消息推送中心转发：通知落库后异步转发到局域网 push_server.js（SSE 扇出给网页/PDA）。

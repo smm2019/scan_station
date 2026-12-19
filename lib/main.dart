@@ -2075,14 +2075,22 @@ class _MainPageState extends State<MainPage>
         }
         if (spoken.isEmpty) return;
         for (final m in spoken) {
-          final k = m["type"]?.toString() ?? "";
-          final title = (_nt[k] ?? "领料提醒")
-              .replaceAll(RegExp(r'[^\u4e00-\u9fa5A-Za-z0-9，。：、 ]'), '')
-              .trim();
-          final body = NotifyService.briefVoice(
-              m["text"]?.toString() ?? "有新消息");
-          await NotifyService.speak('$title，$body')
-              .catchError((Object _) => false);
+          // ㊱v337 优先读服务端提炼的「谁干了什么」短句（如"张金飞下了急料领料单"）；
+          // 旧服务器/未匹配类型 voice 为空 → 回退旧「标题+精简正文」，兼容不哑音。
+          final vl = (m["voice"] ?? "").toString().trim();
+          String line;
+          if (vl.isNotEmpty) {
+            line = vl;
+          } else {
+            final k = m["type"]?.toString() ?? "";
+            final title = (_nt[k] ?? "领料提醒")
+                .replaceAll(RegExp(r'[^\u4e00-\u9fa5A-Za-z0-9，。：、 ]'), '')
+                .trim();
+            final body = NotifyService.briefVoice(
+                m["text"]?.toString() ?? "有新消息");
+            line = '$title，$body';
+          }
+          await NotifyService.speak(line).catchError((Object _) => false);
         }
       } catch (_) {}
     }());

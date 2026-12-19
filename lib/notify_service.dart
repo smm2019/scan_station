@@ -908,7 +908,7 @@ class RemindPrefs {
 
   /// 通知类型 → 开关键（未列出的类型默认不弹系统通知）
   static String? keyOf(String type) => switch (type) {
-        'req_new' || 'req_timeout' || 'req_reassign' => _kNew,
+        'req_new' || 'req_rush' || 'req_timeout' || 'req_reassign' => _kNew, // ㊱v337 补 req_rush：急料单通知此前 keyOf=null 被语音/横幅当"未订阅"跳过——最该响的反而不响
         'req_urge' => _kUrge,
         'req_arrive' => _kArrive,
         'req_accept' ||
