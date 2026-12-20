@@ -2247,7 +2247,7 @@ Future<void> scanRecordRestore(Isar isar, ScanRecord r) async {
     // 作废期间已消账：按采集记录原货位重建（AGV=站台 人工=地面格位）
     final loc = (r.workType == 0 ? r.stationNo : r.groundLocation) ?? "";
     if (loc.isNotEmpty &&
-        (RegExp(r'^NB0[23]-[A-H]-\d{1,2}-(\d{1,2}|[1-4]F)$').hasMatch(loc) ||
+        (RegExp(r'^NB0[23]-[A-H]-\d{1,2}-(\d{1,3}|[1-4]F)$').hasMatch(loc) || // ㊲v338 地面格号放宽3位
             RegExp(r'^NB04-[A-H]-\d{2}-\d{3}$').hasMatch(loc))) {
       // ㉖v120d 来料区结构域（排2位格3位；范围=服务器参数闸）
       final extra =

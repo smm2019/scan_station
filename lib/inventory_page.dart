@@ -519,7 +519,7 @@ Future<Map<String, dynamic>> buildPickPlan(String raw) async {
     if (pn.isEmpty) continue;
     (pnToCodes[pn] ??= <String>[]).add(e.goodsCode.trim().toUpperCase());
   }
-  final locRe = RegExp(r'^NB0[234]-[A-H]-\d{1,2}(-(\d{1,2}|[1-4]F))?$');
+  final locRe = RegExp(r'^NB0[234]-[A-H]-\d{1,2}(-(\d{1,3}|[1-4]F))?$'); // ㊲v338 地面格号放宽3位
   final codeRe = RegExp(r'^N[A-Z0-9]{9}$');
   int nPart = 0, nLoc = 0, nCode = 0;
   for (final t in toks) {

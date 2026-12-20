@@ -1,7 +1,7 @@
 // ㉖v100 货位格式防线判据单元测试（纯函数，不依赖服务/数据）
 // 判据直接从 server.js 现行实现抄录，逐值断言合法形态放行、病值/错配拦截。
 // ㉖v120d 同步：locStrict 扩来料区结构域 NB04-{区}-{排2位}-{格3位}（固定位数，与 server.js 现行实现逐字一致）；排格上限=在线参数 recvRows×recvCols（默认1×720=720格），由 recvSlotOk 复核
-const locStrict = (l) => { const s = String(l || '').trim().toUpperCase(); return /^NB02-[A-H]-\d{1,2}-[1-4]F$/.test(s) || /^NB03-[A-H]-\d{1,2}-\d{1,2}$/.test(s) || /^NB04-[A-H]-\d{2}-\d{3}$/.test(s); };
+const locStrict = (l) => { const s = String(l || '').trim().toUpperCase(); return /^NB02-[A-H]-\d{1,2}-[1-4]F$/.test(s) || /^NB03-[A-H]-\d{1,2}-\d{1,3}$/.test(s) || /^NB04-[A-H]-\d{2}-\d{3}$/.test(s); }; // ㊲v338 同步 server.js：NB03 格号放宽3位（格数上限200）
 const recvSlotOk = (l, pr) => { const m = String(l || '').trim().toUpperCase().match(/^NB04-[A-H]-(\d{2})-(\d{3})$/); if (!m) return false; pr = pr || { recvRows: 1, recvCols: 720 }; const r = Number(m[1]), c = Number(m[2]); return r >= 1 && r <= pr.recvRows && c >= 1 && c <= pr.recvCols; };
 const locRecv = (l) => /^NB04-/.test(String(l || '').trim().toUpperCase());
 const locStation = (l) => /^NB02-CK-\d{1,2}$/.test(String(l || '').trim().toUpperCase());
@@ -19,7 +19,9 @@ T('A4 地面格 01', locStrict('NB03-A-11-01'), true);
 T('A5 地面格 13', locStrict('NB03-B-13-13'), true);
 T('A6 小写归一', locStrict('nb02-a-08-2f'), true);
 T('A7 前后空格', locStrict('  NB03-A-11-02  '), true);
-// 关键：12~16 列与 13 格等两位数区段实测存在，正则 \d{1,2} 必须放行
+// 关键：12~16 列与 13 格等两位数区段实测存在，正则必须放行；㊲v338 格号放宽 \d{1,3}（格数上限200，E-11 第100格起为三位）
+T('A8 地面格100(三位 v338)', locStrict('NB03-E-11-100'), true);
+T('A9 地面格200(上限边界)', locStrict('NB03-E-11-200'), true);
 
 console.log('== B. locStrict：病值/非法形态必须拒（用户问的反向病源头）==');
 T('B1 站台码(AGV误入账本)', locStrict('NB02-CK-03'), false); // 防线①③核心：站台不得上账
@@ -33,6 +35,8 @@ T('B8 任意串', locStrict('随便写的'), false);
 T('B9 错误前缀(NB04)', locStrict('NB04-A-01-1F'), false);
 T('B10 层号越界 5F', locStrict('NB02-A-01-5F'), false);
 T('B11 地面格层号混用', locStrict('NB03-A-01-1F'), false);
+T('B12 地面格1000(4位超结构域)', locStrict('NB03-E-11-1000'), false); // ㊲v338 放宽只到3位
+T('B13 高架尾段数字(仍只认层号F)', locStrict('NB02-A-08-100'), false);
 
 console.log('== C. locStation：站台码识别（flowModeBad 地面模式判据）==');
 T('C1 CK-03', locStation('NB02-CK-03'), true);

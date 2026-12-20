@@ -655,7 +655,7 @@ function loadDb() {
       const _ledCodes = new Set((d.ledger || []).map((x) => String(x.c || '').toUpperCase()));
       const _occByRow = {}; // 'NB03-H-09' → Set('01','02'...)
       for (const x of d.ledger || []) {
-        const m2 = String(x.l || '').match(/^(NB\d{2})-([A-H])-(\d{1,2})-(\d{1,2})$/); // 仅地面数字格位（高架3F等不匹配=天然排除）
+        const m2 = String(x.l || '').match(/^(NB\d{2})-([A-H])-(\d{1,2})-(\d{1,3})$/); // 仅地面数字格位（高架3F等不匹配=天然排除）㊲v338 格号放宽3位（上限200，E-11-100 实锤）
         if (!m2) continue;
         const pref = m2[1] + '-' + m2[2] + '-' + m2[3].padStart(2, '0');
         (_occByRow[pref] = _occByRow[pref] || new Set()).add(m2[4].padStart(2, '0'));
@@ -1038,7 +1038,7 @@ function scanKeyUpperV242() {
       if (!String(v.op || '').trim()) { const mo = modeOp(String(v.batch || '')); if (mo) chg.op = mo; }
       // 初始货位：地面模式 gl 为粗码（非完整格位格式）→ 出库拣货格位/账本位回填
       const gl = String(v.gl || '');
-      if (Number(v.wt) === 1 && gl && !/^NB\d{2}-[A-H]-\d{1,2}-\d{1,2}$/.test(gl)) { const fl = obFrom[codeU] || ledLoc[codeU]; if (fl) chg.gl = fl; }
+      if (Number(v.wt) === 1 && gl && !/^NB\d{2}-[A-H]-\d{1,2}-\d{1,3}$/.test(gl)) { const fl = obFrom[codeU] || ledLoc[codeU]; if (fl) chg.gl = fl; } // ㊲v338 格号放宽3位
       if (Object.keys(chg).length) {
         const before = {};
         for (const f of Object.keys(chg)) { before[f] = v[f]; v[f] = chg[f]; }
@@ -2291,7 +2291,7 @@ function coarseFlowAlert(snap) {
     if (!Number(P().coarseAlertOn)) return;
     const ageMin = Math.max(1, Number(P().coarseAlertAgeMin) || 5);
     const nowMs = Date.now();
-    const FULL = /^NB03-[A-H]-\d{1,2}-\d{1,2}$/, SHORT = /^[A-Z]?\d{1,3}$/;
+    const FULL = /^NB03-[A-H]-\d{1,2}-\d{1,3}$/, SHORT = /^[A-Z]?\d{1,3}$/; // ㊲v338 格号放宽3位
     const onLed = new Set((db.ledger || []).map(x => String(x.c || '').toUpperCase()));
     const seenOut = db.seenOut || {};
     // 同一标签可能有多条粗码流水（反复扫），取【最老】那条计龄（滞留最久才是真相）
@@ -2355,7 +2355,7 @@ function fullFlowAlert() {
     if (!Number(P().fullAlertOn)) return;
     const ageMin = Math.max(1, Number(P().fullAlertAgeMin) || 2);
     const nowMs = Date.now();
-    const FULL = /^NB0[23]-[A-H]-\d{1,2}-(\d{1,2}|[1-4]F)$/; // 刻意不含 NB04：来料区登记本就不进账本
+    const FULL = /^NB0[23]-[A-H]-\d{1,2}-(\d{1,3}|[1-4]F)$/; // 刻意不含 NB04：来料区登记本就不进账本 ㊲v338 格号放宽3位
     const onLed = new Set((db.ledger || []).map((x) => String(x.c || '').toUpperCase()));
     const so = db.seenOut || {};
     const tomb = new Set((db.ledgerTomb || []).map((x) => String(x.c || '').toUpperCase()));
@@ -2456,7 +2456,7 @@ function diagDeadSweep() {
     bootDone('deadSweep'); // ㉖v283 打在开关早退之前：0=关表示该步无需执行，同样是就绪（放早退后会永久锁死）
     if (!Number(P().diagDeadMin)) return; // 0=关
     const nowMs = Date.now();
-    const FULL = /^NB0[23]-[A-H]-\d{1,2}-(\d{1,2}|[1-4]F)$/; // 与 fullFlowAlert 同口径（不含 NB04）
+    const FULL = /^NB0[23]-[A-H]-\d{1,2}-(\d{1,3}|[1-4]F)$/; // 与 fullFlowAlert 同口径（不含 NB04）㊲v338 格号放宽3位
     const onLed = new Set((db.ledger || []).map((x) => String(x.c || '').toUpperCase()));
     const tomb = new Set((db.ledgerTomb || []).map((x) => String(x.c || '').toUpperCase()));
     const so = db.seenOut || {};
@@ -2511,7 +2511,7 @@ function dupFlowAlert(snap) {
     if (!db.dupFlowJudgeV166) { db.dupFlowAlert = {}; db.dupFlowJudgeV166 = 1; }
     const up = (s) => String(s || '').trim().toUpperCase();
     // 存储位 = NB0X-区-排-格（货架格 NB02 / 地面格 NB03 / 来料格 NB04）；台站与怪值不参与分歧判定
-    const slotM = (l) => String(l || '').toUpperCase().match(/^(NB0[234]-[A-H]-\d{1,2})-(\d{1,2}|[1-4]F)$/);
+    const slotM = (l) => String(l || '').toUpperCase().match(/^(NB0[234]-[A-H]-\d{1,2})-(\d{1,3}|[1-4]F)$/); // ㊲v338 格号放宽3位
     // 先按标签建一次索引（O(全库流水行数)）。旧写法对每个标签都重扫一遍全库流水 = O(码×行)，
     // 全库兜底模式下 3000+ 标签 × 3300 行 ≈ 千万次，每 5 分钟跑一次会卡住单线程。
     const idx = new Map();
@@ -2639,7 +2639,7 @@ function invariantSweep() {
     bootDone('invariant'); // ㉖v283 打在开关早退之前：关闭不变量告警=该步无需执行，同样是就绪（放早退后会永久锁死）
     if (!Number(P().invariantAlertOn)) return;
     const up = (s) => String(s || '').trim().toUpperCase();
-    const isCell = (l) => /^NB0[234]-[A-H]-\d{1,2}-(\d{1,2}|[1-4]F)$/.test(up(l)); // 只认完整格位，台站/粗码不参与
+    const isCell = (l) => /^NB0[234]-[A-H]-\d{1,2}-(\d{1,3}|[1-4]F)$/.test(up(l)); // 只认完整格位，台站/粗码不参与 ㊲v338 格号放宽3位
     const seen = (db.invariantAlert = db.invariantAlert || {});
     const isFresh = (key) => { if (Date.now() - (Number(seen[key]) || 0) < (Number(P().alertDedupDays) || 7) * 86400000) return false; seen[key] = Date.now(); return true; }; /* ㉜v322c 去重窗入表，测试桩缺键兜底7天 */
 
@@ -3320,7 +3320,7 @@ function labelBlockReason(st, purpose, opts) { // purpose: in(采集入库)|out(
       // 地面格（NB03）上——"已在库"拦的是【重复录入】，而这一次是【合法迁移】（地面→货架）。
       // 豁免判据必须收窄到账本行【全部】是地面存储格：货架行(NB02)/来料区行(NB04)一律不豁免，
       // 否则就变成绕过全局防重的万能口子（同框两条流水、件数翻倍的旧病复发）。
-      const _gnd = /^NB03-[A-H]-\d{1,2}-\d{1,2}$/;
+      const _gnd = /^NB03-[A-H]-\d{1,2}-\d{1,3}$/; // ㊲v338 格号放宽3位
       if (opts && opts.reShelf && st.inLedger.every((x) => _gnd.test(String(x.l || '')))) return '';
       // ㉖v167 提示补全：本分支是【现场重复扫入时真正弹出的那条】（框已在账 → inLedger 命中，不走下面 inScanlog 分支）。
       // 旧文案只给货位，现场看不出"是不是我手上这一框、谁什么时候登的"，就随手点了强制继续
@@ -4441,10 +4441,10 @@ function boxKeyOf(x) {
 // 注意 mv 不可用作交叉判据：mv=人工/登记 而 l=NB02 有 27 行合法（Excel 导入存量、人工上架高位架）
 // 注意与 seenIn 补丁（㉖v100）判据【有意不同】：seenIn.l 记"入账时初始位"，AGV 框合法值本就是站台码，
 //   故补丁按 NB02/NB03 前缀特征判病、不能用 locStrict——两者作用对象与语义不同，不是口径漂移。
-// 前缀-尾段配对（实测真实数据 0 行混用 → 收紧零误伤）：NB02 高架尾段必为层号[1-4]F、NB03 地面尾段必为两位数字格位
+// 前缀-尾段配对（实测真实数据 0 行混用 → 收紧零误伤）：NB02 高架尾段必为层号[1-4]F、NB03 地面尾段必为数字格位（㊲v338 放宽1~3位：格数上限200，E-11 第100格起三位）
 // ㉖v120d 来料区（楼下缓冲，真实库存层）编码定版：NB04-{区}-{排}-{格}，一个货区默认 1 排 × 720 格（NB04-A-01-001 ~ NB04-A-01-720；排固定2位、格固定3位）
 //   旧 NB01-R{行}-{列} 方案废弃（生产账本零存量，无迁移）；区字母格式域 A~H（当前仅 A 有物理区，留给扩区），排≤recvRows、格≤recvCols 由 recvSlotOk 写入源头拒回——参数改动无需动正则
-const locStrict = (l) => { const s = String(l || '').trim().toUpperCase(); return /^NB02-[A-H]-\d{1,2}-[1-4]F$/.test(s) || /^NB03-[A-H]-\d{1,2}-\d{1,2}$/.test(s) || /^NB04-[A-H]-\d{2}-\d{3}$/.test(s); }; // 完整货架位/地面格位/来料区格位（混用即病值）
+const locStrict = (l) => { const s = String(l || '').trim().toUpperCase(); return /^NB02-[A-H]-\d{1,2}-[1-4]F$/.test(s) || /^NB03-[A-H]-\d{1,2}-\d{1,3}$/.test(s) || /^NB04-[A-H]-\d{2}-\d{3}$/.test(s); }; // 完整货架位/地面格位/来料区格位（混用即病值）㊲v338 地面格号放宽3位
 const locRecv = (l) => /^NB04-/.test(String(l || '').trim().toUpperCase()); // ㉖v118 来料区前缀判定（拣选排除/转入豁免/预占跳过共用）
 // ㉖v198h 站台位判定（-CK-/-RK-）：账本行挂在站台=「拉下架/检验待搬」中间态，实物在台面
 // 等人工处理。所有"把框当在架库存消费"的通道（FIFO发料建议/出库叫车/扫码发料/呆滞榜）
@@ -6305,7 +6305,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
           // 判据收窄=【原位是地面格 ∧ 新位是货架格(非CK站台)】，其余改位方向不随动。
           if (old) {
             const _ol = String(old.l || '').toUpperCase(), _nl = String(it.l || '').toUpperCase();
-            if (/^NB03-[A-H]-\d{1,2}-\d{1,2}$/.test(_ol) && /^NB02-[A-H]-\d{1,2}-[1-4]F$/.test(_nl)) {
+            if (/^NB03-[A-H]-\d{1,2}-\d{1,3}$/.test(_ol) && /^NB02-[A-H]-\d{1,2}-[1-4]F$/.test(_nl)) { // ㊲v338 格号放宽3位
               // ㉖v225 拆框豁免：本框声明拆出（pid:""）→ 它是独立单框，改位不得再拖同托/同件兄弟连坐跟位
               // （旧版把"同托 TP×"或"同零件号"兄弟一起搬走，正是"想单移一框另一框也被拖"的拆框死路）。
               if (_splitSet.has(key)) { _diffs.push(key + ' 拆框单移(兄弟不随动)'); }
@@ -7008,7 +7008,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
         // ㉖v54 完整地图②：NB03 地面排格聚合（AGV 不跑地面区、账本无机器坐标 → 前端以"示意·非等比"面板呈现）
         const gAgg = {};
         for (const x of db.ledger || []) {
-          const m = /^NB03-([A-Z])-(\d{2})-(\d{1,2})$/.exec(String(x.l || '').toUpperCase()); if (!m) continue;
+          const m = /^NB03-([A-Z])-(\d{2})-(\d{1,3})$/.exec(String(x.l || '').toUpperCase()); if (!m) continue; // ㊲v338 格号放宽3位
           const rk = m[1] + '|' + m[2];
           const R = gAgg[rk] || (gAgg[rk] = { aisle: m[1], row: +m[2], cells: {} });
           const cn = +m[3];
@@ -7764,7 +7764,7 @@ return send(res, 200, {
         return send(res, 200, { ok: true });
       }
       // ===== ㉒G5 账本修正（网页控制台风扇：改位/补登记/消位；原因必填+diff留痕+服务器权威时间戳） =====
-      const locOk = (l) => /^NB0[23]-[A-H]-\d{1,2}-(\d{1,2}|[1-4]F)$/.test(l) || (/^NB04-[A-H]-\d{2}-\d{3}$/.test(l) && recvSlotOk(l)); // ㉖v120d 账本修正同样认来料区格位（固定位数：排2位格3位；范围由参数闸复核）
+      const locOk = (l) => /^NB0[23]-[A-H]-\d{1,2}-(\d{1,3}|[1-4]F)$/.test(l) || (/^NB04-[A-H]-\d{2}-\d{3}$/.test(l) && recvSlotOk(l)); // ㉖v120d 账本修正同样认来料区格位（固定位数：排2位格3位；范围由参数闸复核）㊲v338 格号放宽3位
       if (req.method === 'POST' && p === '/api/ledger/fix') {
         if (!canFeature(u, 'location_reg')) return send(res, 403, { ok: false, msg: '当前角色未开通「位置登记」权限' });
         const b = await readBody(req);
@@ -13152,7 +13152,7 @@ async function dispatchOne(q, nowMs, runT, assigned, live) {
       // ㉖v259 一楼转入同款豁免（11-25 N26K250034 实锤）：NB04→二楼 AGV 入库时账本推送有 30 秒防抖
       //（PDA 叫车即发、账本后到），闸读到的账本还是 NB04 旧位=纯竞态非矛盾；且该码刚被人在站台扫过=实物在场
       // 人工确认，与地面源同理叉不空。countback（盘点归位）不豁免——盘点期间账本设计上不动，第三位置仍是真矛盾。
-      const _gndOk = (/^NB03-[A-H]-\d{1,2}-\d{1,2}$/.test(_l) || (q.type === 'inbound' && locRecv(_l))) && q.type === 'inbound';
+      const _gndOk = (/^NB03-[A-H]-\d{1,2}-\d{1,3}$/.test(_l) || (q.type === 'inbound' && locRecv(_l))) && q.type === 'inbound'; // ㊲v338 格号放宽3位
       if (!_gndOk) _bad = '账本显示框 ' + q.code + ' 已在 ' + _l + '，与本' + (q.type === 'countback' ? '盘点归位' : '入库') + '任务（' + _from + '→' + _to + '）矛盾，拒绝下发——请核对框是否在别处/账本是否需要更正';
       else (q.trace = q.trace || []).push('位货绑定闸：账本在' + (locRecv(_l) ? '一楼来料区 ' : '地面格 ') + _l + '，按' + (locRecv(_l) ? '一楼转入' : '重新上架') + '动线放行（实物应在 ' + _from + ' 台面）');
     }

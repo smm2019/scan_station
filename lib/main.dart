@@ -3392,7 +3392,7 @@ class _MainPageState extends State<MainPage>
         }
       }
       // ㉖v120d 认来料区格位 NB04-{区}-{排}-{格}（结构域：区A-H、排1-99、格1-999；范围上限=服务器参数 recvRows×recvCols，超限由服务器拒回）：一楼来料登记（地面模式+手填/选 NB04 位）直接入账=来料区库存
-      if (!RegExp(r'^NB0[23]-[A-H]-\d{1,2}-(\d{1,2}|[1-4]F)$').hasMatch(loc) &&
+      if (!RegExp(r'^NB0[23]-[A-H]-\d{1,2}-(\d{1,3}|[1-4]F)$').hasMatch(loc) && // ㊲v338 地面格号放宽3位（E-11-100 实锤，格数上限200）
           !RegExp(r'^NB04-[A-H]-\d{2}-\d{3}$').hasMatch(loc)) {
         if (mounted)
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
