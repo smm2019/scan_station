@@ -9335,27 +9335,39 @@ return send(res, 200, {
         const recvLoc = st.inLedger.length && st.inLedger.every((x) => locRecv(x.l)) ? String(st.inLedger[0].l || '') : '';
         // ㉖v333 入库归属提醒：该框零件有开放领料单需求/有人预约 → 二楼采集入账时 PDA 提示「这是谁领的料」。
         // 口径与档案 demand/watchers 同源（开放单 need=需求-已发>0）；只在确有 NB04 在架行或来料登记模式时算，零额外开销面。
+        // ㊳v339 判据收窄（用户实锤：不在领料单上的料也被提醒）：只有开放单对该零件确有未发缺口才算归属；
+        // 仅预约/观察（watch-only）不再单独触发——预约到料本有 watch_in 通知线，采集扫码再弹一遍=对没单的料误报。
+        // 同零件多单按急料优先排序（弹窗直达的那单该是最急的）；附 rid=首单内部id（kReqJump 按 id 匹配非单号）、
+        // need=首单缺口、q=本框件数，PDA 弹窗给「继续采集/去发料」双键与账目行（需求-已发-本框=还差）。
         let claim = null;
         try {
           const cpn = String((st.inLedger[0] || {}).p || '').toUpperCase();
           if (cpn && (recvLoc || recvMode)) {
-            const bys = [], nos = [];
+            const hits = [];
             for (const r of db.requisitions || []) {
               if (!['pending', 'accepted', 'ready'].includes(r.status)) continue;
               const it = (r.items || []).find((i) => String(i.partNo || '').toUpperCase() === cpn);
               if (!it) continue;
               const iss = (it.issued || []).reduce((s, x) => s + (Number(x.q) || 0), 0);
-              if ((Number(it.qty) || 0) - iss <= 0) continue;
-              if (r.byName && !bys.includes(r.byName)) bys.push(r.byName);
-              if (r.no && !nos.includes(r.no)) nos.push(r.no);
+              const need = (Number(it.qty) || 0) - iss;
+              if (need <= 0) continue;
+              hits.push({ by: String(r.byName || ''), no: String(r.no || ''), rid: String(r.id || ''), need, rush: !!r.rush || it.rush === true }); // 行级急料同口径（lineRush）
+            }
+            hits.sort((a, b) => (b.rush ? 1 : 0) - (a.rush ? 1 : 0)); // 稳定排序：急单先，同级保持原序
+            const bys = [], nos = [];
+            for (const h of hits) {
+              if (h.by && !bys.includes(h.by)) bys.push(h.by);
+              if (h.no && !nos.includes(h.no)) nos.push(h.no);
             }
             const ws = [];
-            for (const w of db.watchlist || []) {
-              if (String(w.partNo || '').toUpperCase() !== cpn || w.filledReq) continue;
-              const wu = db.users.find((x) => x.id === w.userId);
-              if (wu && wu.name && !ws.includes(wu.name)) ws.push(wu.name);
+            if (hits.length) { // 预约名单只作附注，不再单独构成归属
+              for (const w of db.watchlist || []) {
+                if (String(w.partNo || '').toUpperCase() !== cpn || w.filledReq) continue;
+                const wu = db.users.find((x) => x.id === w.userId);
+                if (wu && wu.name && !ws.includes(wu.name)) ws.push(wu.name);
+              }
             }
-            if (bys.length || ws.length) claim = { by: bys.slice(0, 3).join('、'), no: nos.slice(0, 2).join('、'), watch: ws.slice(0, 2).join('、') };
+            if (bys.length || nos.length) claim = { by: bys.slice(0, 3).join('、'), no: nos.slice(0, 2).join('、'), watch: ws.slice(0, 2).join('、'), rid: hits[0].rid, need: hits[0].need, q: Number(st.inLedger[0].q) || 0, pn: cpn, rush: hits[0].rush };
           }
         } catch (_) {}
         return send(res, 200, { ok: true, code: cs, claim, seen: !!(inReason || st.inLedger.length || st.inScanlog.length || st.everIn || st.everOut), blockIn: !!inReason, everIn: !!st.everIn, reason: inReason, loc: st.inLedger.length ? String(st.inLedger[0].l || '') : '', part: st.inLedger.length ? String(st.inLedger[0].p || '') : '', batch: st.inScanlog.length ? String(st.inScanlog[0].gl || st.inScanlog[0].st || '') : (st.everOut ? String(st.everOut.batch || '') : ''), by: st.inLedger.length ? String(st.inLedger[0].by || '') : (st.inScanlog.length ? String(st.inScanlog[0].op || '') : ''), everOut: st.everOut ? { at: st.everOut.at, batch: st.everOut.batch || '' } : null, recvLoc, seenOut: !!st.everOut }); // ㉖v118 recvLoc=在账且全为来料区位（二楼转入判据）；seenOut=曾出库（退库原码提示）

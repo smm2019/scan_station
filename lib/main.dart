@@ -2555,8 +2555,9 @@ class _MainPageState extends State<MainPage>
   /// ㉖v120 recv=1：来料区登记模式——命中在库 NB04 行不豁免（重复登记照拦）
   /// ㉖v122 ret=1：生产退库模式——豁免"标签不可回收复用"拦与来料区源头闸（退料不经一楼）
   /// ㉖v198 reShelf=1：重新上架模式——人工搬到 CK 站台的地面框由 AGV 再上货架，豁免"已在库"拦（服务器只放账本行全在地面格的框）
-  /// ㉖v333 入库归属提醒暂存：labelCheck 返回的 claim（这框是谁领的料/谁预约的），
+  /// ㉖v333 入库归属提醒暂存：labelCheck 返回的 claim（这框是谁领的料），
   /// 仅二楼采集模式保存，入账成功后消费即清；每次查重开头先清，防上一框残留误提醒。
+  /// ㊳v339 服务端已收窄：仅开放领料单对该零件确有未发缺口才带 claim（预约-only 不再触发）；消费改弹窗。
   Map<String, dynamic>? _lastClaim;
 
   Future<bool> _globalDupCheck(String code,
@@ -2833,30 +2834,107 @@ class _MainPageState extends State<MainPage>
       if (!said && await AppSettings.getSoundEnabled()) {
         await SystemSound.play(SystemSoundType.click);
       }
-      // ㉖v333 入库归属提醒：这框零件有开放领料单/预约（一楼 NB04 待转入）→ 入账成功即提示是谁的料。
-      // 语音跟随「采集播报」开关（与零件号播报同闸），不受通知白名单影响；横幅必出，消费即清。
+      // ㊳v339 入库归属提醒改弹窗（用户实锤：SnackBar+语音扫完就闪过去=没用；且预约-only 的料也误提醒）。
+      // 服务端已收窄：只有开放领料单对该零件确有未发缺口才带 claim（预约-only 不再触发，预约到料有
+      // watch_in 通知线）。这里改模态弹窗：继续采集=关闭照常连扫；去发料=直达该领料单详情（急单优先）。
+      // unawaited：弹窗等人点，不能卡住保存链后半程（货位登记/流水推送/焦点重挂都在它后面）。
       final cl = _lastClaim;
       _lastClaim = null;
-      if (cl != null && mounted) {
-        final by = (cl["by"] ?? "").toString();
-        final no = (cl["no"] ?? "").toString();
-        final watch = (cl["watch"] ?? "").toString();
-        final who = by.isNotEmpty ? by : watch;
-        if (who.isNotEmpty) {
-          final tip = by.isNotEmpty
-              ? "📍 这框是 $who 领的料${no.isNotEmpty ? "（单号 $no）" : ""}${watch.isNotEmpty ? "；$watch 已预约" : ""}，转入二楼后即可发料"
-              : "📍 这框是 $who 预约的料，转入二楼后即可发料";
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-              content: Text(tip),
-              backgroundColor: Colors.orange,
-              duration: const Duration(seconds: 5)));
-          if (await RemindPrefs.enabledByKey(RemindPrefs.kVoice)) {
-            await NotifyService.speak(
-                by.isNotEmpty ? "注意，这框是$who领的料" : "注意，这框是$who预约的料");
-          }
-        }
-      }
+      if (cl != null && mounted) unawaited(_showClaimDialog(cl));
     } catch (_) {}
+  }
+
+  /// ㊳v339 归属弹窗：这框料有开放领料单在等 → 入账成功即弹，双键分流（继续采集/去发料）。
+  /// 弹窗期间扫码枪被挡=天然防误扫（上一框归属没看清就扫下一框，提示会被下一框查重清掉）；
+  /// 点「继续采集」后保存链尾部会重挂扫码焦点，连扫不受影响。语音降为一短句（跟随采集播报开关）。
+  Future<void> _showClaimDialog(Map<String, dynamic> cl) async {
+    final by = (cl["by"] ?? "").toString();
+    final no = (cl["no"] ?? "").toString();
+    final watch = (cl["watch"] ?? "").toString();
+    final rid = (cl["rid"] ?? "").toString();
+    final pn = (cl["pn"] ?? "").toString();
+    final rush = cl["rush"] == true;
+    final need = (cl["need"] is num) ? (cl["need"] as num).toDouble() : 0.0;
+    final q = (cl["q"] is num) ? (cl["q"] as num).toDouble() : 0.0;
+    String n2(double v) =>
+        v == v.roundToDouble() ? v.toInt().toString() : v.toStringAsFixed(1);
+    final who = by.isNotEmpty ? by : "物料员";
+    // 账目行：这框入账后该单还差多少（需求缺口-本框件数；够发则点明）
+    String acct = "";
+    if (need > 0 && q > 0) {
+      final left = need - q;
+      acct = left > 0
+          ? "该单此料还缺 ${n2(need)} 件，本框 $q 件 → 入账后还差 ${n2(left)} 件"
+          : "该单此料还缺 ${n2(need)} 件，本框 $q 件 → 转入后即可发齐";
+    }
+    if (!mounted) return;
+    if (await RemindPrefs.enabledByKey(RemindPrefs.kVoice)) {
+      unawaited(NotifyService.speak(rush ? "急料，$who在等这框" : "$who在等这框料"));
+    }
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true, // 点空白=继续采集，连扫老手不被强行打断
+      builder: (dc) => AlertDialog(
+        icon: Icon(rush ? Icons.local_fire_department : Icons.inventory_2,
+            color: rush ? Colors.red : Colors.orange, size: 34),
+        title: Text(rush ? "🔥 急料！这框是 $who 领的" : "这框是 $who 领的料",
+            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (no.isNotEmpty) Text("领料单：$no"),
+            if (pn.isNotEmpty)
+              Text("零件号：$pn${q > 0 ? "　本框 ${n2(q)} 件" : ""}"),
+            if (acct.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(acct,
+                    style: TextStyle(
+                        color: need - q > 0 ? Colors.orange[800] : Colors.green[700],
+                        fontWeight: FontWeight.w600)),
+              ),
+            if (watch.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text("$watch 也预约了此料",
+                    style: const TextStyle(fontSize: 12, color: Colors.grey)),
+              ),
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text("本框已采集入账。可直接去该单发料，或继续扫下一框。",
+                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dc).pop(false),
+            child: const Text("继续采集"),
+          ),
+          FilledButton.icon(
+            onPressed: () => Navigator.of(dc).pop(true),
+            icon: const Icon(Icons.local_shipping, size: 18),
+            label: const Text("去发料"),
+          ),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    // 去发料：切领料页签 + 写跳号直达该单详情（与系统通知路由同构：kReqJump 按单 id 匹配）。
+    // 无领料页签（角色隐藏）时降级提示，不静默吞点击。
+    final i = _tabKeys.indexOf("req");
+    if (i < 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text("当前角色未开通领料页，无法跳转"),
+          duration: Duration(seconds: 2)));
+      return;
+    }
+    _tabController.animateTo(i);
+    if (rid.isNotEmpty) {
+      kReqJump.value = "$rid@${DateTime.now().millisecondsSinceEpoch}";
+    }
   }
 
   Future<void> _saveRecord(String code) async {
