@@ -111,13 +111,20 @@ if (process.platform === "win32") {
     chkT("F2 源码：filledReq 过滤仍在", /w\.filledReq\) continue/.test(src));
     chkT("F3 源码：claim 仅在 bys/nos 非空时构造", /if \(bys\.length \|\| nos\.length\) claim =/.test(src));
 
-    // ===== G PDA 弹窗锚（main.dart 静态）=====
+    // ===== G PDA 弹窗锚（main.dart 静态；㊳v339b 弹窗前置到扫码瞬间、去发料中止采集）=====
     const dart = fs.readFileSync(path.join(__dirname, "..", "lib", "main.dart"), "utf8");
-    chkT("G1 弹窗方法存在", dart.includes("_showClaimDialog"));
+    chkT("G1 弹窗方法存在且返回分流布尔", dart.includes("Future<bool> _showClaimDialog(Map<String, dynamic> cl)"));
     chkT("G2 双键：继续采集/去发料", dart.includes('Text("继续采集")') && dart.includes('Text("去发料")'));
     chkT("G3 去发料写跳号直达单id", /kReqJump\.value = "\$rid@/.test(dart));
-    chkT("G4 不阻塞保存链（unawaited 触发）", dart.includes("unawaited(_showClaimDialog(cl))"));
-    chkT("G5 旧预约-only横条文案已移除", !dart.includes("预约的料，转入二楼后即可发料"));
+    // G4 v339b：弹窗在查重放行后、保存前 await（不再入账后 unawaited 补弹）
+    chkT("G4 扫码即弹（查重内 await，保存前）", dart.includes("final go = await _showClaimDialog(") && !dart.includes("unawaited(_showClaimDialog(cl))"));
+    chkT("G5 旧文案已移除（预约-only横条+入账后提示）", !dart.includes("预约的料，转入二楼后即可发料") && !dart.includes("本框已采集入账"));
+    // G6 v339b：去发料中止本次采集（return true 不落账）+清输入防残留码+回焦
+    chkT("G6 去发料中止采集并清输入回焦", /if \(go\) \{[\s\S]{0,400}?_goodsInputCtrl\.clear\(\);[\s\S]{0,120}?return true;/.test(dart));
+    // G7 v339b：入账后消费块已删（不重复提示），且仅非重复标签(blockIn!=true)才弹
+    chkT("G7 入账后不再弹+重复标签不弹", dart.includes("归属提醒已前置到扫码查重时") && /r\["blockIn"\] != true &&\s*\n\s*r\["claim"\] is Map/.test(dart));
+    // G8 新文案：不必入二楼位直接发 + 点空白=继续（barrierDismissible）
+    chkT("G8 新文案与点空白继续", dart.includes("这框不必入二楼货位/货架") && dart.includes("barrierDismissible: true, // 点空白=继续采集"));
 
     // ===== H 生产库零污染 =====
     const prodTxt = fs.readFileSync(path.join(SRC, "db.json"), "utf8");
