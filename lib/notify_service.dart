@@ -48,12 +48,17 @@ class NotifyService {
       FlutterLocalNotificationsPlugin();
   static final FlutterTts _tts = FlutterTts();
   static AudioPlayer? _digPlayer; // 拼播复用单例
+  static bool _digBroken = false; // ㊱v342 原生已进错误态标记：下次拼播先重建播放器自愈
   // ㉖v335 拼播改常驻：旧 ReleaseMode.release 播完即释放原生播放器，下次 stop 打在已释放态
   // 必报 -38（12-18 PDA-17977 现场实锤）。改 stop 模式：播完原生保持 prepared，stop/重播永远合法态。
+  // ㊱v342 常驻只堵「播完释放」一类 -38；工业机 mediaserver 瞬时错误会把原生打进 Error 态
+  // （prepared=false，12-21 20:01 审计日志同分钟 4 连报实锤），此后每条命令都非法、错误刷屏且条条无声。
+  // 创建即挂接收者：留痕 + 置坏标记，下次拼播丢弃重建（Error 态唯一可靠恢复手段是 release 重建）。
   static AudioPlayer _newDigPlayer() {
     final p = AudioPlayer();
     // 插件内部事件流的迟到原生错误在调用点 catchError 接不住——创建即挂接收者，只留痕不逃逸
     p.onPlayerComplete.listen((_) {}, onError: (Object e) {
+      _digBroken = true;
       _audioErr(e);
     });
     return p;
@@ -86,6 +91,23 @@ class NotifyService {
     } catch (e) {
       debugPrint('[notify] 初始化失败：$e');
     }
+    // ㊱v342 清历史拼播残留：旧版每条通知一个 sp_*.wav 只写不删（工业机缓存无限膨胀）；
+    // 现固定 sp_last.wav 复用，启动把旧随机名一次清掉。离线 vp_*.wav 已有30秒延删不动。
+    unawaited(() async {
+      try {
+        final dir = await getTemporaryDirectory();
+        for (final e in Directory(dir.path).listSync()) {
+          if (e is File) {
+            final nm = e.path.split(Platform.pathSeparator).last;
+            if (nm.startsWith('sp_') && nm.endsWith('.wav') && nm != 'sp_last.wav') {
+              try {
+                e.deleteSync();
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+    }());
   }
 
   static AndroidNotificationDetails _android(
@@ -410,17 +432,28 @@ class NotifyService {
       hs(36, 'data');
       head.setUint32(40, body.length, Endian.little);
       final dir = await getTemporaryDirectory();
-      final wav = '${dir.path}/sp_${DateTime.now().microsecondsSinceEpoch}.wav';
-      File(wav).writeAsBytesSync([...head.buffer.asUint8List(), ...body]);
+      // ㊱v342 固定文件名复用：每条一个 sp_*.wav 只写不删，工业机缓存目录无限膨胀；
+      // 覆写在串行队列内与播完不交错（同离线路径口径），旧随机名残留启动时清一次。
+      final wav = '${dir.path}/sp_last.wav';
       final p = _digPlayer ??= _newDigPlayer();
       // ㉖v312 同离线路径：stop 报 -38（已释放播放器）不得中断本次拼播（旧写法掉外层 catch 致整段静默）
       // ㉖v327 三步入串行队列+异步守卫：setReleaseMode 裸奔与重入竞态是 -38 逃逸源
+      // ㊱v342 队列内先自愈：原生错误态（-38 后 prepared=false）一切命令皆非法，
+      // 唯一可靠恢复=丢弃重建；重建后才写文件+播，坏实例不再接收任何命令（消同分钟错误刷屏）。
       await _audioSerial(() async {
-        await p.stop().catchError((Object _) {});
-        await p.setReleaseMode(ReleaseMode.stop).catchError((Object e) { // ㉖v335 常驻不释放（旧 release 是 -38 根因）
+        if (_digBroken) {
+          _digPlayer = null;
+          _digBroken = false;
+          unawaited(p.dispose().catchError((Object _) {})); // 旧实例异步销毁，失败不堵队列
+        }
+        final pl = _digPlayer ??= _newDigPlayer();
+        File(wav).writeAsBytesSync([...head.buffer.asUint8List(), ...body]);
+        await pl.stop().catchError((Object _) {});
+        await pl.setReleaseMode(ReleaseMode.stop).catchError((Object e) { // ㉖v335 常驻不释放（旧 release 是 -38 根因）
           _audioErr(e);
         });
-        unawaited(p.play(DeviceFileSource(wav)).catchError((Object e) {
+        unawaited(pl.play(DeviceFileSource(wav)).catchError((Object e) {
+          _digBroken = true; // ㊱v342 命令路径的 -38 同样置坏，下次拼播重建
           _audioErr(e); // 即发即播：迟到原生错误也有接收者
         }));
       });
@@ -659,11 +692,14 @@ class VoicePack {
   static bool _broken = false;
   static int _brokenAt = 0; // ㉖v333 标坏时刻：60秒后允许重试（瞬时抖动不该判死刑到重启）
   static String? _engVoice; // 当前引擎实例对应的音色（音色变化需重建）
-  static final AudioPlayer _player = _newOfflinePlayer();
+  static AudioPlayer _player = _newOfflinePlayer();
+  static bool _vpBroken = false; // ㊱v342 离线播放器原生错误态：下次播报先重建（同拼播自愈口径）
   // ㉖v335 同拼播：插件内部事件流迟到原生错误调用点接不住，创建即挂接收者
+  // ㊱v342 错误即置坏：mediaserver 瞬时错误进 Error 态后每条命令皆非法（-38 刷屏），重建才恢复
   static AudioPlayer _newOfflinePlayer() {
     final p = AudioPlayer();
     p.onPlayerComplete.listen((_) {}, onError: (Object e) {
+      _vpBroken = true;
       _audioErr(e);
     });
     return p;
@@ -860,6 +896,13 @@ class VoicePack {
       // ㉖v327 三步整体入串行队列（与拼播/停止互斥，消重入竞态）；队列内仍保持
       // 「先挂守卫再 await 超时」：timeout 丢弃等待后迟到原生错误仍有 catchError 接收（v312 语义不变）
       await _audioSerial(() async {
+        // ㊱v342 原生错误态先重建（同拼播）：Error 态一切命令皆非法，重建是唯一可靠恢复
+        if (_vpBroken) {
+          final old = _player;
+          _vpBroken = false;
+          _player = _newOfflinePlayer();
+          unawaited(old.dispose().catchError((Object _) {}));
+        }
         await _player.stop().catchError((Object _) {}); // ㉖v312 已释放播放器的 stop 报 -38 不中断本次播报
         await _player.setReleaseMode(ReleaseMode.stop).catchError((Object e) {
           _audioErr(e);
@@ -867,6 +910,7 @@ class VoicePack {
         // 只等「发起播放」本身（3秒兜底防卡死），不等播完：播完事件在本机不可靠
         final pf = _player.play(DeviceFileSource(wav));
         pf.catchError((Object e) {
+          _vpBroken = true; // ㊱v342 命令路径错误同样置坏，下次重建
           _audioErr(e);
         });
         await pf.timeout(const Duration(seconds: 3), onTimeout: () {});

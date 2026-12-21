@@ -16,11 +16,19 @@ chk('A1 串行队列助手在位（链只排队不传错）', ns.includes('Futur
 chk('A2 音频异常留痕助手在位', /void _audioErr\(Object e\)/.test(ns) && /LocalLog\.err\('音频', e, StackTrace\.current\)/.test(ns), '');
 // ㉖v335 锚随根因修复升级：拼播改常驻工厂 _newDigPlayer()+ReleaseMode.stop——旧 release 播完即释放
 // 原生播放器、下次 stop 必报 -38（12-18 PDA-17977 实锤），串行队列消不了释放态。队列/守卫语义不变，锁新形态。
+// ㊱v342 锚再升级：常驻只堵「播完释放」一类 -38；mediaserver 瞬时错误进 Error 态后每条命令皆非法
+// （12-21 20:01 同分钟4连报实锤）——错误置坏标记+队列内丢弃重建自愈，锁 pl 新形态。
 const digAt = ns.indexOf('final p = _digPlayer ??= _newDigPlayer();');
-const digSeg = ns.slice(digAt, digAt + 900);
-chk('A3 拼播三步入串行队列（v335 常驻stop模式）', digAt > 0 && digSeg.includes('await _audioSerial(() async {') && digSeg.includes('p.stop().catchError') && digSeg.includes('p.setReleaseMode(ReleaseMode.stop).catchError') && digSeg.includes('p.play(DeviceFileSource(wav)).catchError'), '');
-chk('A3b 拼播不得回退 release 模式（-38 根因防回退）', !ns.includes('p.setReleaseMode(ReleaseMode.release)'), '');
+const digSeg = ns.slice(digAt, digAt + 1400);
+chk('A3 拼播三步入串行队列（v335 常驻stop模式+v342 重建自愈）', digAt > 0 && digSeg.includes('await _audioSerial(() async {') && digSeg.includes('pl.stop().catchError') && digSeg.includes('pl.setReleaseMode(ReleaseMode.stop).catchError') && digSeg.includes('pl.play(DeviceFileSource(wav)).catchError'), '');
+chk('A3b 拼播不得回退 release 模式（-38 根因防回退）', !ns.includes('pl.setReleaseMode(ReleaseMode.release)'), '');
 chk('A4 拼播 setReleaseMode 不再裸奔（旧逃逸源）', !/await p\.setReleaseMode\(ReleaseMode\.release\);\s*\n\s*unawaited/.test(ns), '');
+// ===== A8-A12 ㊱v342 播放器错误态自愈（12-21 20:01 审计日志同分钟4条-38实锤）=====
+chk('A8 拼播错误态标记+事件流置坏', ns.includes('static bool _digBroken = false;') && /p\.onPlayerComplete\.listen\(\(_\) \{\}, onError: \(Object e\) \{\s*\n\s*_digBroken = true;/.test(ns), '');
+chk('A9 拼播队列内坏态丢弃重建（Error态唯一可靠恢复）', digSeg.includes('if (_digBroken) {') && digSeg.includes('p.dispose().catchError') && digSeg.includes('final pl = _digPlayer ??= _newDigPlayer();'), '');
+chk('A10 拼播命令路径错误同样置坏', /pl\.play\(DeviceFileSource\(wav\)\)\.catchError\(\(Object e\) \{\s*\n\s*_digBroken = true;/.test(ns), '');
+chk('A11 离线播放器同口径自愈（_vpBroken+队列内重建）', ns.includes('static bool _vpBroken = false;') && /p\.onPlayerComplete\.listen\(\(_\) \{\}, onError: \(Object e\) \{\s*\n\s*_vpBroken = true;/.test(ns) && ns.includes('if (_vpBroken) {') && ns.includes('_player = _newOfflinePlayer();') && /pf\.catchError\(\(Object e\) \{\s*\n\s*_vpBroken = true;/.test(ns), '');
+chk('A12 拼播固定文件名复用+启动清旧随机名残留（缓存不再无限膨胀）', ns.includes("final wav = '${dir.path}/sp_last.wav';") && !ns.includes('sp_${DateTime.now().microsecondsSinceEpoch}') && ns.includes("nm.startsWith('sp_') && nm.endsWith('.wav') && nm != 'sp_last.wav'"), '');
 const vpAt = ns.indexOf('static Future<bool> speak(String text)');
 const vpSeg = ns.slice(vpAt, ns.indexOf('static void stop()', vpAt));
 chk('A5 离线播放三步入串行队列且守卫先挂', vpAt > 0 && vpSeg.includes('await _audioSerial(() async {') && vpSeg.includes('_player.setReleaseMode(ReleaseMode.stop).catchError') && /final pf = _player\.play\(DeviceFileSource\(wav\)\);\s*\n\s*pf\.catchError/.test(vpSeg) && vpSeg.includes('pf.timeout(const Duration(seconds: 3)'), '');
