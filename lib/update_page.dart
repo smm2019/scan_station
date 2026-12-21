@@ -3,8 +3,8 @@ part of 'main.dart';
 // ===================== ⑬ APK 自动更新：版本检查 + 下载进度 + 调起系统安装 =====================
 class AppUpdater {
   static const localVersion = "1.0.0"; // 与 pubspec version 一致，发版同步改
-  static const localBuild = 256; // 与 pubspec +N 一致，发版同步改（12-21 v256：v340 离线语音三修——
-  // matcha 词典拼音引擎「单」第一声、数字回退根治、崩溃保护24h自动恢复；CI 出包按 pubspec 自动校准）
+  static const localBuild = 257; // 与 pubspec +N 一致，发版同步改（12-21 v257：v341 现场两修——
+  // 旧版崩溃停用标记一次性放开+旧服务404回退旧语音包；零件档案页整托物理框去重；CI 出包按 pubspec 自动校准）
   static const _ch = MethodChannel("app.installer");
   static bool _asked = false;
   static void _m(String m, {bool err = true}) {
