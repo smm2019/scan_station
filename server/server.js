@@ -9899,6 +9899,20 @@ return send(res, 200, {
         fs.createReadStream(zf).pipe(res);
         return;
       }
+      // ㊱v340 声调修正引擎包（matcha 词典拼音：「单」dan1 不再读成四声；独立路径不动 piper/kokoro 旧端点）
+      if (req.method === 'GET' && p === '/api/tts/info/matcha') {
+        const zf = path.join(DATA_DIR, 'app', 'tts-model-matcha.zip');
+        if (!fs.existsSync(zf)) return send(res, 200, { ok: false, msg: '服务器未放置标准女声语音包' });
+        return send(res, 200, { ok: true, size: fs.statSync(zf).size });
+      }
+      if (req.method === 'GET' && p === '/api/tts/model/matcha') {
+        const zf = path.join(DATA_DIR, 'app', 'tts-model-matcha.zip');
+        if (!fs.existsSync(zf)) return send(res, 404, { ok: false, msg: '无标准女声语音包' });
+        const st = fs.statSync(zf);
+        res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': st.size });
+        fs.createReadStream(zf).pipe(res);
+        return;
+      }
       if (req.method === 'GET' && p === '/api/app/download') {
         let apk = APP_APK; try { const v = JSON.parse(fs.readFileSync(APP_VER, 'utf8')); if (v.file) apk = path.join(APP_DIR, v.file); } catch (_) {} // ㉖v94g
         if (!fs.existsSync(apk)) return send(res, 404, { ok: false, msg: '尚无上传APK' });

@@ -629,6 +629,9 @@ class AuthApi {
   // ㉖v310 多音色：Kokoro 第二语音包信息（选该音色时探测服务器是否已放置）
   static Future<Map> ttsModelInfoKokoro() async =>
       _req("GET", "/api/tts/info/kokoro", token: await AuthStore.token());
+  // ㊱v340 标准女声（matcha 词典拼音引擎）语音包信息：声调修正版默认包
+  static Future<Map> ttsModelInfoMatcha() async =>
+      _req("GET", "/api/tts/info/matcha", token: await AuthStore.token());
   static Future<Map> setPrefs(Map body) async => _req("POST", "/api/prefs",
       body: body, token: await AuthStore.token()); // ㉖B14 偏好上云
   // ㉖① 标签全局查重（采集入库前调用）；㉖v120 recv=1 来料登记模式（重复扫 NB01 在库码仍拦）

@@ -1,0 +1,118 @@
+// ㊱v340 离线语音三修 · 静态锚 + 端到端实例验证
+// 需求（12-21 用户）：①有时仍降为数字语音；②语音通知对象要推送对；③「单」读成第四声（应第一声）。
+// 修法：默认引擎换 matcha（词典拼音+jieba，「单」dan1 由词典定调；piper espeak 实测 lexicon 无效）；
+//   ttsAvailable 收紧须显式确认中文+setLanguage==1；crashGuard 连续第2次才停用+24小时自动放开；
+//   matcha 未装时旧 piper 兜底发声不掉数字拼播，同时后台补装；speak 入口 toLowerCase 防大写缩写
+//   OOV（matcha 词典键区分大小写，OOV 整句失败甚至原生 Segfault——node 实测 exit 139）。
+// 通知对象：服务端 voiceLine/接收人路由 v337 已核对无误（A/C 组门禁），本文件不重复，跑 v337 佐证。
+// ★ 数据安全：隔离 DATA_DIR 合成精简库（不拷生产账本）；SELFTEST_NO_LIVE=1 保险丝；收尾删隔离目录。
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { spawn } = require('child_process');
+const SRV = path.join(__dirname, 'server.js');
+const TMP = path.join(__dirname, 'proof_voice_v340');
+const PORT = 18194;
+const TOK_WH = 'TOK_WH_V340';
+let pass = 0, fail = 0;
+const T = (id, cond, note) => { if (cond) { pass++; console.log('PASS ' + id + (note ? '  ' + note : '')); } else { fail++; console.log('FAIL ' + id + (note ? '  [' + note + ']' : '')); } };
+const EQ = (id, got, want) => T(id, got === want, 'got=' + JSON.stringify(got) + ' want=' + JSON.stringify(want));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const reqJson = (method, p, tok, body) => new Promise((resolve, reject) => {
+  const data = body ? JSON.stringify(body) : null;
+  const r0 = http.request({ host: '127.0.0.1', port: PORT, path: p, method, timeout: 20000, headers: Object.assign({ 'Content-Type': 'application/json' }, tok ? { Authorization: 'Bearer ' + tok } : {}, data ? { 'Content-Length': Buffer.byteLength(data) } : {}) }, res => { let s = ''; res.on('data', d => s += d); res.on('end', () => { let o; try { o = JSON.parse(s); } catch (_) { o = { raw: s.slice(0, 160) }; } o._status = res.statusCode; resolve(o); }); });
+  r0.on('error', reject); if (data) r0.write(data); r0.end();
+});
+const reqBuf = (p, tok) => new Promise((resolve, reject) => {
+  const r0 = http.request({ host: '127.0.0.1', port: PORT, path: p, method: 'GET', timeout: 20000, headers: tok ? { Authorization: 'Bearer ' + tok } : {} }, res => { const cs = []; res.on('data', d => cs.push(d)); res.on('end', () => resolve({ status: res.statusCode, ctype: res.headers['content-type'] || '', buf: Buffer.concat(cs) })); });
+  r0.on('error', reject); r0.end();
+});
+
+let child = null;
+(async () => {
+  try {
+    const srvSrc = fs.readFileSync(SRV, 'utf8');
+    // ===== A 静态锚：服务端 matcha 分发端点（独立路径，旧端点不动）=====
+    T('A1 matcha info 端点在位', srvSrc.includes("p === '/api/tts/info/matcha'") && srvSrc.includes("path.join(DATA_DIR, 'app', 'tts-model-matcha.zip')"));
+    T('A2 matcha model 下载端点在位', srvSrc.includes("p === '/api/tts/model/matcha'"));
+    T('A3 未放置文案（端上据此提示）', srvSrc.includes('服务器未放置标准女声语音包'));
+    T('A4 旧 piper/kokoro 端点未动', srvSrc.includes("p === '/api/tts/info'") && srvSrc.includes("p === '/api/tts/model'") && srvSrc.includes("p === '/api/tts/info/kokoro'") && srvSrc.includes("p === '/api/tts/model/kokoro'"));
+    T('A5 v337 voiceLine 标记对仍在位（通知对象链路不回归）', srvSrc.includes('// ㊱v337-VOICE-BEGIN') && srvSrc.includes('// ㊱v337-VOICE-END'));
+
+    // ===== B 静态锚：端上引擎改造 =====
+    const auth = fs.readFileSync(path.join(__dirname, '..', 'lib', 'app_auth.dart'), 'utf8');
+    T('B1 端上 matcha 信息接口', auth.includes('ttsModelInfoMatcha()') && auth.includes('"/api/tts/info/matcha"'));
+    const ns = fs.readFileSync(path.join(__dirname, '..', 'lib', 'notify_service.dart'), 'utf8');
+    T('B2 speak 入口统一小写（防词典大写 OOV→整句失败/原生崩溃）', ns.includes('text = text.toLowerCase();'));
+    T('B3 系统TTS判定收紧（显式中文+setLanguage==1）', ns.includes("zhOk = (await _tts.isLanguageAvailable('zh-CN')) == true;") && ns.includes("final r = await _tts.setLanguage('zh-CN');") && ns.includes('ok = r == 1;'));
+    T('B4 matcha 目录与单档音色', ns.includes("static const _dirMatcha = 'tts_model_matcha';") && ns.includes("{'id': 'matcha', 'name': '标准女声（默认）'}"));
+    T('B5 过渡兜底：matcha 未装旧 piper 继续出声', ns.includes('static Future<String> _engineVid() async {') && ns.includes("if (isMatcha(vid) && await installed('piper')) return 'piper';"));
+    T('B6 matcha 引擎配置（词典+声码器+jieba 目录）', ns.includes('sherpa.OfflineTtsMatchaModelConfig(') && ns.includes("acousticModel: '$d/model-steps-3.int8.onnx'") && ns.includes("vocoder: '$d/vocos-22khz-univ.int8.onnx'") && ns.includes("dictDir: '$d/dict')"));
+    T('B7 数字/日期/电话折读规则', ns.includes("ruleFsts: matcha ? '$d/number.fst,$d/date.fst,$d/phone.fst' : ''"));
+    T('B8 装包五文件硬校验（防半包怪调）', ns.includes("File('$d/model-steps-3.int8.onnx').existsSync()") && ns.includes("File('$d/vocos-22khz-univ.int8.onnx').existsSync()") && ns.includes("File('$d/lexicon.txt').existsSync()") && ns.includes("Directory('$d/dict').existsSync()"));
+    T('B9 崩溃保护：连续第2次才停用+记停用时刻', ns.includes("static const _kCrashN = 'vp_crash_n';") && ns.includes("static const _kDisAt = 'vp_dis_at';") && ns.includes('if (n >= 2) {') && ns.includes('await sp.setInt(_kDisAt, DateTime.now().millisecondsSinceEpoch);'));
+    T('B10 停用满24小时自动放开+清计数', ns.includes('DateTime.now().millisecondsSinceEpoch - at > 24 * 3600 * 1000') && ns.includes("LocalLog.op('语音包自动恢复'"));
+    T('B11 成功建引擎清崩溃计数（偶发残留不累积）', ns.includes('if ((sp.getInt(_kCrashN) ?? 0) != 0) await sp.setInt(_kCrashN, 0);'));
+    T('B12 手动重新启用清零计数/时刻', ns.includes('await sp.setInt(_kCrashN, 0); // ㊱v340 手动重新启用=清零崩溃计数') && ns.includes('await sp.remove(_kDisAt);'));
+    T('B13 旧 piper 包就位后异步清理', ns.includes('static void _cleanupOldPiper()') && ns.includes('if (matcha) _cleanupOldPiper();'));
+    T('B14 下载走 matcha 独立端点与包名', ns.includes('await AuthApi.ttsModelInfoMatcha()') && ns.includes("matcha ? '/matcha' : ''") && ns.includes("matcha ? 'tts-model-matcha' : 'tts-model'"));
+    T('B15 过渡期旧 piper 发声同时后台补装 matcha', ns.includes('if (!isMatcha(vid)) {') && ns.includes('_maybeAutoDownload(); // ㊱v340 过渡期旧 piper 发声：后台补装 matcha'));
+    T('B16 老音色一律迁移 matcha', ns.includes("if (v != 'matcha') {") && ns.includes("await sp.setString(_voiceKey, 'matcha');"));
+    const dart = fs.readFileSync(path.join(__dirname, '..', 'lib', 'main.dart'), 'utf8');
+    T('B17 设置页已装判定与播报口径一致（过渡期旧包算已装）', dart.includes('final installed = await VoicePack.ready();'));
+    T('B18 设置页文案：43MB+24小时自动恢复+声调词典', dart.includes('约43MB') && dart.includes('24小时后自动恢复') && dart.includes('声调按词典修正'));
+
+    // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
+    fs.mkdirSync(TMP, { recursive: true });
+    const db0 = {
+      users: [{ id: 'u_wh', username: 'v340wh', name: '测试仓管', role: 'warehouse', enabled: true, pwHash: 'x' }],
+      sessions: { [TOK_WH]: { userId: 'u_wh', dev: 'T-V340W', lastSeen: Date.now() } },
+      features: {}, ledger: [], scanlog: [], outbound: [], agvQueue: [], notifications: [], ops: [], params: {}, requisitions: [],
+      wmasConfig: { host: '' }, rcsConfig: { host: '' }, agvDispatchMode: 'dry'
+    };
+    fs.writeFileSync(path.join(TMP, 'db.json'), JSON.stringify(db0));
+    const sk = path.join(__dirname, 'data', 'secret.key'); if (fs.existsSync(sk)) fs.copyFileSync(sk, path.join(TMP, 'secret.key'));
+    // 端口预检：被占=上一轮残留实例还活着（Windows kill 只杀外壳时服务进程可能存活）→明确报错不硬跑
+    const portBusy = await new Promise(r => { const s = require('net').connect(PORT, '127.0.0.1'); s.on('connect', () => { s.destroy(); r(true); }); s.on('error', () => r(false)); });
+    if (portBusy) throw new Error('端口 ' + PORT + ' 被占用：请先清理残留测试实例再跑（netstat -ano | findstr ' + PORT + '）');
+    child = spawn(process.execPath, [SRV], { env: Object.assign({}, process.env, { SELFTEST_NO_LIVE: '1', SELFTEST_NO_SHGATE: '1', DATA_DIR: TMP, PORT: String(PORT), HOST: '127.0.0.1' }), stdio: 'ignore' });
+    let up = false;
+    for (let i = 0; i < 50; i++) { await sleep(400); try { const h = await reqJson('GET', '/api/health', null, null); if (h && h.ok !== undefined) { up = true; break; } } catch (_) { } }
+    T('C0 隔离实例就绪', up);
+    if (!up) throw new Error('实例未起');
+    // C1 未放包：info ok:false 带提示；model 404（端上 download 据此不空转）
+    const i0 = await reqJson('GET', '/api/tts/info/matcha', TOK_WH, null);
+    T('C1a 未放包 info ok:false+提示文案', i0._status === 200 && i0.ok === false && String(i0.msg).includes('未放置'), JSON.stringify(i0).slice(0, 140));
+    const m0 = await reqBuf('/api/tts/model/matcha', TOK_WH);
+    EQ('C1b 未放包 model 404', m0.status, 404);
+    // C2 未登录 401（语音包分发仍走登录闸，不开匿名口）
+    const a1 = await reqJson('GET', '/api/tts/info/matcha', null, null);
+    EQ('C2a 未登录 info 401', a1._status, 401);
+    const a2 = await reqBuf('/api/tts/model/matcha', null);
+    EQ('C2b 未登录 model 401', a2.status, 401);
+    // C3 放合成 zip：info size 一致；model 200 字节逐一相等（分发链路完整）
+    const appDir = path.join(TMP, 'app'); fs.mkdirSync(appDir, { recursive: true });
+    const fake = Buffer.concat([Buffer.from('PK\x03\x04'), Buffer.from('v340-synthetic-matcha-pack-'.repeat(64))]);
+    fs.writeFileSync(path.join(appDir, 'tts-model-matcha.zip'), fake);
+    const i1 = await reqJson('GET', '/api/tts/info/matcha', TOK_WH, null);
+    T('C3a 放包后 info ok:true+size 一致', i1.ok === true && i1.size === fake.length, JSON.stringify(i1).slice(0, 140));
+    const m1 = await reqBuf('/api/tts/model/matcha', TOK_WH);
+    T('C3b model 200 zip 类型+字节一致', m1.status === 200 && m1.ctype.includes('zip') && m1.buf.equals(fake), 'got=' + m1.buf.length + ' want=' + fake.length);
+    // C4 旧 piper 端点不受影响（隔离目录未放旧包→仍是原口径）
+    const oi = await reqJson('GET', '/api/tts/info', TOK_WH, null);
+    T('C4a 旧 piper info 口径不变', oi.ok === false && String(oi.msg).includes('tts-model.zip'), JSON.stringify(oi).slice(0, 140));
+    const om = await reqBuf('/api/tts/model', TOK_WH);
+    EQ('C4b 旧 piper model 404 不变', om.status, 404);
+
+    console.log('\n===== v340 离线语音三修 实例证明 ' + pass + '/' + (pass + fail) + ' 通过 =====');
+  } catch (e) {
+    fail++; console.log('FAIL 异常中断  ' + (e && e.stack || e));
+  } finally {
+    // Windows 实锤：spawn 经执行外壳时 child.kill() 只杀外壳、node 服务进程存活占端口 →
+    // 下一轮误连旧实例。用 taskkill /T 杀整棵进程树（只杀本测试自启的树，不碰其他进程）。
+    try { if (child && child.pid) require('child_process').execSync('taskkill /PID ' + child.pid + ' /T /F', { stdio: 'ignore' }); } catch (_) { try { if (child) child.kill(); } catch (_) { } }
+    await sleep(800);
+    try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (_) { }
+    process.exit(fail ? 1 : 0);
+  }
+})();

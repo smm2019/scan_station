@@ -174,6 +174,10 @@ class NotifyService {
 
   /// 播报一段文本；四级兜底，全失败返回false由调用方回退提示音
   static Future<bool> speak(String text) async {
+    // ㊱v340 matcha 词典键区分大小写：大写缩写（AGV/WMAS/零件号尾缀A）查不到词会导致
+    // 整句合成失败甚至原生崩溃（实测 Segfault）。词典已含小写字母/缩写读音，此处统一小写。
+    // 系统TTS/piper 对大小写不敏感，归一无副作用。
+    text = text.toLowerCase();
     // ① 系统TTS
     if (await ttsAvailable()) {
       try {
@@ -271,10 +275,28 @@ class NotifyService {
     if (_ttsTried) return _ttsReady;
     _ttsTried = true;
     try {
+      // ㊱v340 收紧：只查「有语言列表」会把无中文的工业机系统TTS误判可用——
+      // setLanguage 静默失败后 speak 返回成功却不出声/出怪声，且抢占离线引擎优先级。
+      // 必须 isLanguageAvailable 显式确认中文，且 setLanguage 返回值==1 才算真可用。
       final langs = await _tts.getLanguages;
-      _ttsReady = langs != null && langs.isNotEmpty;
+      var ok = langs != null && langs.isNotEmpty;
+      if (ok) {
+        var zhOk = false;
+        try {
+          zhOk = (await _tts.isLanguageAvailable('zh-CN')) == true;
+          if (!zhOk) zhOk = (await _tts.isLanguageAvailable('zh')) == true;
+        } catch (_) {
+          zhOk = false;
+        }
+        if (zhOk) {
+          final r = await _tts.setLanguage('zh-CN');
+          ok = r == 1;
+        } else {
+          ok = false;
+        }
+      }
+      _ttsReady = ok;
       if (_ttsReady) {
-        await _tts.setLanguage('zh-CN');
         await _tts.setSpeechRate(await Reminds.speechRate());
         await _tts.setVolume(1.0);
         await _tts.setPitch(1.0);
@@ -437,48 +459,87 @@ class NotifyService {
   }
 }
 
-/// ⑯离线语音包：模型放局域网服务器，PDA 下载一次解压即用（sherpa-onnx piper 中文）
+/// ⑯离线语音包：模型放局域网服务器，PDA 下载一次解压即用
+/// ㊱v340 默认引擎换 matcha（词典拼音+jieba 分词）：piper 的 espeak 前端把「单」折成四声
+/// 且实测 lexicon 覆盖被无视；matcha 声调由词典决定（单 dan1/行号 hang2 hao4/重新 chong2 xin1），
+/// 业务词组已入包内 lexicon.txt。int8 量化包约 43MB（旧 piper 67MB）。
 class VoicePack {
   // ㉖v310 多音色：默认=piper(旧目录tts_model，已安装设备零迁移)，可选Kokoro(新目录tts_model_kokoro)
   static const _dirPiper = 'tts_model';
   static const _dirKokoro = 'tts_model_kokoro';
-  static const _voiceKey = 'vp_voice'; // 选中音色：piper | kokoro0 | kokoro3 …
+  static const _dirMatcha = 'tts_model_matcha'; // ㊱v340 新默认目录（与旧包并存过渡）
+  static const _voiceKey = 'vp_voice'; // 选中音色：matcha（历史 piper | kokoro0 …自动迁移）
   static const _flagPiper = 'vp_disabled'; // 旧key沿用：默认女声离线禁用位
   static const _flagKokoro = 'vp_dis_kokoro'; // Kokoro独立崩溃禁用位（崩只回退Kokoro，不牵连默认）
   static const _sentFile = '.vp_trying'; // 哨兵前缀：合成中崩溃则残留，后缀带音色id
+  static const _kCrashN = 'vp_crash_n'; // ㊱v340 连续崩溃计数（断电/杀进程的偶发残留不再一次判死刑）
+  static const _kDisAt = 'vp_dis_at'; // ㊱v340 自动停用时刻：24小时后自动放开重试
 
   /// ㉖v332 音色只保留默认（用户拍板）：Kokoro 档位下架（合成慢、弱机崩溃源），
   /// 已选 Kokoro 的老设备由 voiceId() 自动回退默认并清理其模型目录；底层多音色机制保留不拆。
+  /// ㊱v340 默认档 id 改 matcha（显示名不变），老设备 piper/kokoro 一律迁移。
   static const voices = <Map<String, String>>[
-    {'id': 'piper', 'name': '标准女声（默认）'},
+    {'id': 'matcha', 'name': '标准女声（默认）'},
   ];
   static String voiceName(String id) =>
       voices.firstWhere((v) => v['id'] == id, orElse: () => voices.first)['name']!;
 
   static bool isKokoro(String vid) => vid.startsWith('kokoro');
+  static bool isMatcha(String vid) => vid == 'matcha';
   static int sidOf(String vid) {
     final m = RegExp(r'(\d+)$').firstMatch(vid);
     return m != null ? int.parse(m.group(1)!) : 0;
   }
-  static String _dirOf(String vid) => isKokoro(vid) ? _dirKokoro : _dirPiper;
+  static String _dirOf(String vid) => isKokoro(vid)
+      ? _dirKokoro
+      : isMatcha(vid)
+          ? _dirMatcha
+          : _dirPiper;
 
   static Future<String> voiceId() async {
     final sp = await SharedPreferences.getInstance();
-    final v = sp.getString(_voiceKey) ?? 'piper';
-    // ㉖v332 只保留默认音色：老设备曾选 Kokoro 的一律回退 piper 并清理其模型目录
-    // （约178MB，合成慢/弱机崩溃源；异步清理不阻塞播报，失败静默下次启动再清）
-    if (isKokoro(v)) {
-      await sp.setString(_voiceKey, 'piper');
-      unawaited(() async {
-        try {
-          final b = await getApplicationDocumentsDirectory();
-          final d = Directory('${b.path}/$_dirKokoro');
-          if (await d.exists()) await d.delete(recursive: true); // ㉖v333 异步删：178MB 同步删曾卡界面线程
-        } catch (_) {}
-      }());
-      return 'piper';
+    final v = sp.getString(_voiceKey) ?? 'matcha';
+    // ㊱v340 老音色一律迁移到 matcha：piper 声调缺陷（单=四声）/kokoro 已下架。
+    // Kokoro 旧目录立即异步清理；piper 旧目录留作过渡兜底（_engineVid），matcha 装好后再清。
+    if (v != 'matcha') {
+      await sp.setString(_voiceKey, 'matcha');
+      if (isKokoro(v)) {
+        unawaited(() async {
+          try {
+            final b = await getApplicationDocumentsDirectory();
+            final d = Directory('${b.path}/$_dirKokoro');
+            if (await d.exists()) await d.delete(recursive: true); // ㉖v333 异步删：178MB 同步删曾卡界面线程
+          } catch (_) {}
+        }());
+      }
+      return 'matcha';
     }
     return v;
+  }
+
+  /// ㊱v340 实际发声引擎档：matcha 未装且旧 piper 包在 → 继续用 piper 出声（不掉数字拼播），
+  /// 同时后台补装 matcha；装好后旧包异步清理。引擎实例按 _engVoice（实际档）管理。
+  static Future<String> _engineVid() async {
+    final vid = await voiceId();
+    if (await installed(vid)) return vid;
+    if (isMatcha(vid) && await installed('piper')) return 'piper';
+    return vid;
+  }
+
+  /// ㊱v340 matcha 装好后异步清理旧 piper 包（约67MB）；失败静默下次再清
+  static bool _oldCleanBusy = false;
+  static void _cleanupOldPiper() {
+    if (_oldCleanBusy) return;
+    _oldCleanBusy = true;
+    unawaited(() async {
+      try {
+        final b = await getApplicationDocumentsDirectory();
+        final d = Directory('${b.path}/$_dirPiper');
+        if (await d.exists()) await d.delete(recursive: true);
+        final z = File('${b.path}/tts-model.zip');
+        if (z.existsSync()) z.deleteSync();
+      } catch (_) {}
+    }());
   }
 
   /// 切换音色：持久化并丢弃当前引擎实例（下次播报按新音色重建）
@@ -502,7 +563,21 @@ class VoicePack {
   static Future<bool> disabled([String? vid]) async {
     vid ??= await voiceId();
     final sp = await SharedPreferences.getInstance();
-    return sp.getBool(isKokoro(vid) ? _flagKokoro : _flagPiper) ?? false;
+    final flag = isKokoro(vid) ? _flagKokoro : _flagPiper;
+    final dis = sp.getBool(flag) ?? false;
+    // ㊱v340 自动停用满24小时自动放开重试：偶发崩溃（断电/杀进程/低内存）不该永久降级
+    // 数字拼播等人进设置页手动救；放开后若再次连续崩溃会重新停用（crashGuard 计数）。
+    if (dis && !isKokoro(vid)) {
+      final at = sp.getInt(_kDisAt) ?? 0;
+      if (at > 0 &&
+          DateTime.now().millisecondsSinceEpoch - at > 24 * 3600 * 1000) {
+        await sp.setBool(flag, false);
+        await sp.setInt(_kCrashN, 0);
+        LocalLog.op('语音包自动恢复', '崩溃保护满24小时，自动重新启用离线语音引擎');
+        return false;
+      }
+    }
+    return dis;
   }
 
   /// 设置某音色禁用位（默认当前音色）：重新启用只放开该音色，不波及另一音色
@@ -510,6 +585,10 @@ class VoicePack {
     vid ??= await voiceId();
     final sp = await SharedPreferences.getInstance();
     await sp.setBool(isKokoro(vid) ? _flagKokoro : _flagPiper, v);
+    if (!v) {
+      await sp.setInt(_kCrashN, 0); // ㊱v340 手动重新启用=清零崩溃计数
+      await sp.remove(_kDisAt);
+    }
     _broken = false;
     _inited = false;
     try {
@@ -521,7 +600,9 @@ class VoicePack {
 
   /// 启动时调用：哨兵残留=上次进程在语音合成中原生崩溃(Dart捕获不到)。
   /// v310 按音色分流：崩在Kokoro→仅禁用Kokoro并把音色切回默认女声（默认用户不受累）；
-  /// 崩在piper(或历史无后缀哨兵)→沿用旧逻辑禁用整个离线，降级数字拼播。
+  /// ㊱v340 崩在默认档（piper/matcha/历史无后缀哨兵）→连续第2次才停用（计数 vp_crash_n）：
+  /// 哨兵残留也可能来自整机断电/用户杀进程而非引擎崩溃，一次就永久降级数字拼播过严
+  /// （用户投诉「有时降为数字语音」主因之一）；停用后 disabled() 24小时自动放开。
   static Future<void> crashGuard() async {
     try {
       final b = await getApplicationDocumentsDirectory();
@@ -546,14 +627,21 @@ class VoicePack {
       final sp = await SharedPreferences.getInstance();
       if (kokoroCrashed) {
         await sp.setBool(_flagKokoro, true);
-        if (isKokoro(sp.getString(_voiceKey) ?? 'piper')) {
-          await sp.setString(_voiceKey, 'piper');
+        if (isKokoro(sp.getString(_voiceKey) ?? 'matcha')) {
+          await sp.setString(_voiceKey, 'matcha');
         }
         LocalLog.op('音色已回退', 'Kokoro 音色上次导致异常退出，已切回默认女声（该音色已下架，模型目录将自动清理）');
       }
       if (piperCrashed && sp.getBool(_flagPiper) != true) {
-        await sp.setBool(_flagPiper, true);
-        LocalLog.op('语音包停用', '检测到上次在离线语音合成中异常退出，已自动降级为数字拼播（可在设置页重新启用）');
+        final n = (sp.getInt(_kCrashN) ?? 0) + 1;
+        await sp.setInt(_kCrashN, n);
+        if (n >= 2) {
+          await sp.setBool(_flagPiper, true);
+          await sp.setInt(_kDisAt, DateTime.now().millisecondsSinceEpoch);
+          LocalLog.op('语音包停用', '连续两次在离线语音合成中异常退出，已临时降级数字拼播（24小时后自动恢复，也可在设置页立即重新启用）');
+        } else {
+          LocalLog.op('语音异常退出', '上次退出发生在语音合成中（可能是断电或杀进程），本次继续尝试离线语音；若再次发生将临时停用');
+        }
       }
     } catch (_) {}
   }
@@ -589,6 +677,14 @@ class VoicePack {
             File('$d/voices.bin').existsSync() &&
             File('$d/tokens.txt').existsSync();
       }
+      if (isMatcha(vid)) {
+        // ㊱v340 词典与分词数据是 matcha 出声的硬前提，缺一即视为未装（防半包出声怪调）
+        return File('$d/model-steps-3.int8.onnx').existsSync() &&
+            File('$d/vocos-22khz-univ.int8.onnx').existsSync() &&
+            File('$d/lexicon.txt').existsSync() &&
+            File('$d/tokens.txt').existsSync() &&
+            Directory('$d/dict').existsSync();
+      }
       return File('$d/model.onnx').existsSync() &&
           File('$d/tokens.txt').existsSync();
     } catch (_) {
@@ -597,15 +693,16 @@ class VoicePack {
   }
 
   static Future<bool> ready() async {
-    final vid = await voiceId();
+    final vid = await _engineVid(); // ㊱v340 过渡期旧 piper 包也算可用
     if (_broken && _engVoice == vid && !_brokenRetryOk()) return false; // ㉖v333 限时重试
     if (await disabled(vid)) return false;
     return await installed(vid);
   }
 
   /// 引擎懒加载；失败标记 _broken 不再重试（本次进程内）
+  /// ㊱v340 按实际档构建：matcha（词典拼音）/piper（过渡兜底）/kokoro（历史机制保留）
   static Future<bool> _ensureEngine() async {
-    final vid = await voiceId();
+    final vid = await _engineVid();
     if (_inited && _engVoice == vid) return _tts != null;
     if (_broken && _engVoice == vid && !_brokenRetryOk()) return false; // ㉖v333 限时重试
     if (await disabled(vid) || !await installed(vid)) return false;
@@ -613,15 +710,26 @@ class VoicePack {
       sherpa.initBindings();
       final d = await dirPath(vid);
       final kokoro = isKokoro(vid);
+      final matcha = isMatcha(vid);
       final tts = sherpa.OfflineTts(
         sherpa.OfflineTtsConfig(
+          // ㊱v340 matcha 数字折读规则：阿拉伯数字/日期/电话按中文读出（3号→三号）
+          ruleFsts: matcha ? '$d/number.fst,$d/date.fst,$d/phone.fst' : '',
           model: sherpa.OfflineTtsModelConfig(
-            vits: kokoro
+            vits: (kokoro || matcha)
                 ? const sherpa.OfflineTtsVitsModelConfig()
                 : sherpa.OfflineTtsVitsModelConfig(
                     model: '$d/model.onnx',
                     tokens: '$d/tokens.txt',
                     dataDir: '$d/espeak-ng-data'),
+            matcha: matcha
+                ? sherpa.OfflineTtsMatchaModelConfig(
+                    acousticModel: '$d/model-steps-3.int8.onnx',
+                    vocoder: '$d/vocos-22khz-univ.int8.onnx',
+                    lexicon: '$d/lexicon.txt',
+                    tokens: '$d/tokens.txt',
+                    dictDir: '$d/dict')
+                : const sherpa.OfflineTtsMatchaModelConfig(),
             kokoro: kokoro
                 ? sherpa.OfflineTtsKokoroModelConfig(
                     model: '$d/model.int8.onnx',
@@ -639,6 +747,14 @@ class VoicePack {
       _engVoice = vid;
       _inited = true;
       _broken = false;
+      // ㊱v340 成功发声即清崩溃计数（偶发残留不累积成永久停用）；matcha 就位后清旧 piper 包
+      unawaited(() async {
+        try {
+          final sp = await SharedPreferences.getInstance();
+          if ((sp.getInt(_kCrashN) ?? 0) != 0) await sp.setInt(_kCrashN, 0);
+        } catch (_) {}
+      }());
+      if (matcha) _cleanupOldPiper();
       return true;
     } catch (e) {
       debugPrint('[voicepack] 引擎加载失败：$e');
@@ -689,12 +805,15 @@ class VoicePack {
   }
 
   static Future<bool> speak(String text) async {
-    final vid = await voiceId();
+    final vid = await _engineVid(); // ㊱v340 实际档：matcha 未装时旧 piper 兜底发声
     if ((_broken && _engVoice == vid && !_brokenRetryOk()) ||
         await disabled(vid)) return false; // ㉖v333 标坏限时重试
     if (!await installed(vid)) {
       _maybeAutoDownload(); // ㉖v333 模型缺失：后台补装，本条走兜底
       return false;
+    }
+    if (!isMatcha(vid)) {
+      _maybeAutoDownload(); // ㊱v340 过渡期旧 piper 发声：后台补装 matcha，装好后声调自动修正
     }
     File? sent;
     try {
@@ -813,19 +932,22 @@ class VoicePack {
     try {
       vid ??= await voiceId();
       final kokoro = isKokoro(vid);
+      final matcha = isMatcha(vid); // ㊱v340 声调修正包独立端点
       final server = await AuthStore.serverUrl();
       final tk = await AuthStore.token();
       if (server.isEmpty || tk.isEmpty) return {"ok": false, "msg": "未登录"};
       final info = kokoro
           ? await AuthApi.ttsModelInfoKokoro()
-          : await AuthApi.ttsModelInfo();
+          : matcha
+              ? await AuthApi.ttsModelInfoMatcha()
+              : await AuthApi.ttsModelInfo();
       if (info["ok"] != true) return {"ok": false, "msg": "服务器未放置语音包"};
       final total = (info["size"] as num?)?.toDouble() ?? 0;
       final client = http.Client();
       final req = http.Request(
           "GET",
           Uri.parse(
-              "$server/api/tts/model${kokoro ? '/kokoro' : ''}")) // v310 Kokoro独立端点
+              "$server/api/tts/model${kokoro ? '/kokoro' : matcha ? '/matcha' : ''}")) // v310 Kokoro独立端点；㊱v340 matcha 独立端点
         ..headers["Authorization"] = "Bearer $tk";
       final resp = await client.send(req).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
@@ -834,7 +956,7 @@ class VoicePack {
       }
       final base = await getApplicationDocumentsDirectory();
       final zipPath =
-          '${base.path}/${kokoro ? 'tts-model-kokoro' : 'tts-model'}.zip';
+          '${base.path}/${kokoro ? 'tts-model-kokoro' : matcha ? 'tts-model-matcha' : 'tts-model'}.zip'; // ㊱v340
       final f = File(zipPath);
       if (f.existsSync()) f.deleteSync();
       final sink = f.openWrite();
@@ -873,6 +995,7 @@ class VoicePack {
         _tts?.free();
       } catch (_) {}
       _tts = null;
+      if (matcha) _cleanupOldPiper(); // ㊱v340 新包就位即清旧 piper 包（约67MB）
       return {"ok": true, "msg": "语音包已安装"};
     } catch (e) {
       return {"ok": false, "msg": "$e"};
@@ -883,6 +1006,12 @@ class VoicePack {
     try {
       final d = await dirPath(vid);
       Directory(d).deleteSync(recursive: true);
+      // ㊱v340 删 matcha 时连过渡旧 piper 包一起删（否则设置页显示已删、播报却仍出旧声）
+      if (isMatcha(vid ?? await voiceId())) {
+        final b = await getApplicationDocumentsDirectory();
+        final old = Directory('${b.path}/$_dirPiper');
+        if (await old.exists()) await old.delete(recursive: true);
+      }
     } catch (_) {}
     _tts = null;
     _inited = false;

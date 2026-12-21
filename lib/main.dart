@@ -6744,7 +6744,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
 
   Future<void> _voicePackAction() async {
     final vid = await VoicePack.voiceId(); // ㉖v332 恒为默认音色（旧 Kokoro 选择自动回退）
-    final installed = await VoicePack.installed(vid);
+    final installed = await VoicePack.ready(); // ㊱v340 过渡期旧包兜底也算已装（与播报口径一致）
     if (!mounted) return;
     if (installed) {
       final dis = await VoicePack.disabled(vid);
@@ -6756,7 +6756,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                   title: const Text("离线引擎已停用（崩溃保护）",
                       style: TextStyle(color: Colors.orange)),
                   content: const Text(
-                      "上次在语音合成时异常退出，已自动降级为数字拼播。\n\n如确认是偶发问题可重新启用；再次崩溃会再次自动停用。"),
+                      "连续两次在语音合成时异常退出，已临时降级为数字拼播（24小时后自动恢复）。\n\n如确认是断电等偶发问题可立即重新启用；再次连续崩溃会再次自动停用。"),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(c2, false),
@@ -6778,7 +6778,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                 title: Text(
                     "离线语音包已安装（${VoicePack.voiceName(vid)}）"),
                 content: const Text(
-                    "约64MB模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
+                    "约43MB模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(c2, false),
@@ -6800,7 +6800,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
         builder: (c2) => AlertDialog(
               title: Text("下载${VoicePack.voiceName(vid)}语音包？"),
               content: const Text(
-                  "从局域网服务器下载约64MB中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后无系统TTS的设备扫码播报自动升级为真人音色。"),
+                  "从局域网服务器下载约43MB中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后播报自动升级为真人音色，「单」等字的声调按词典修正。"),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(c2, false),
