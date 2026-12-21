@@ -49,5 +49,16 @@ chk('F3 无残留 应扫${widget.task.invPickCodes.length}', !dart.includes('应
 chk('F4 无残留 应扫${task.invPickCodes.length}', !dart.includes('应扫${task.invPickCodes.length}'), '');
 chk('F5 无残留 清单弹窗旧口径', !dart.includes('应扫清单（${widget.task.invPickCodes.length} 框）'), '');
 
+// G. ㊱v341 零件档案页框数接物理框口径（12-21 现场 8889082901 同托两标签=2框实锤；
+//    v301 当年只修盘点页，档案页 chip/统计从未接入——本次延伸，件数仍逐标签累加）
+const stock = fs.readFileSync(path.join(__dirname, '..', 'lib', 'inventory_stock_page.dart'), 'utf8').replace(/\r\n/g, '\n');
+chk('G1 _PPBox 物理框键字段', stock.includes('String physKey = ""; // ㊱v341'), '');
+chk('G2 框键三级同源（托号→同位同件→单码）', stock.includes("? 'P|$pid'") && stock.includes("? 'L|$lu|$key' : 'C|${b.barcode.toUpperCase()}'"), '');
+chk('G3 去重集合与 newPhys 在位', stock.includes('final physSeen = <String>{};') && stock.includes('bool newPhys(_PPBox b) => physSeen.add(physKeyOf(b));'), '');
+chk('G4 四态+作废框数全按物理键', stock.includes('if (newPhys(b)) d.outBoxes++;') && stock.includes('if (newPhys(b)) d.inBoxes++;') && stock.includes('if (newPhys(b)) d.pendingBoxes++;') && stock.includes('if (newPhys(b)) d.ghostBoxes++;') && stock.includes('if (newPhys(b)) d.cancelBoxes++;'), '');
+chk('G5 页签 chip 改物理框计数', stock.includes('Text("${shown.map((b) => b.physKey).toSet().length} 框",'), '');
+chk('G6 旧标签行计数 chip 已清除', !stock.includes('Text("${shown.length} 框",'), '');
+chk('G7 件数仍逐标签累加（兄弟标签各自件数不丢）', stock.includes('d.stockQty += b.qty;') && stock.includes('d.outQty += b.qty;'), '');
+
 console.log('\n===== v301 整托计框修复实例证明 ' + (t - f) + '/' + t + ' PASS =====');
 process.exit(f ? 1 : 0);

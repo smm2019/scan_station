@@ -564,6 +564,14 @@ class VoicePack {
     vid ??= await voiceId();
     final sp = await SharedPreferences.getInstance();
     final flag = isKokoro(vid) ? _flagKokoro : _flagPiper;
+    // ㊱v341 旧版（v340 前）崩溃保护一次残留即永久停用、且无停用时刻——升级上来带着
+    // flag=true/无时刻的设备会永远数字拼播、24h 自动恢复无从触发（12-21 现场实锤）。
+    // 一次性迁移：无时刻的旧停用标记一律放开重试；真有问题由新逻辑（连续2次+24h）重新接管。
+    if (sp.getBool(_flagPiper) == true && (sp.getInt(_kDisAt) ?? 0) == 0) {
+      await sp.setBool(_flagPiper, false);
+      await sp.setInt(_kCrashN, 0);
+      LocalLog.op('语音包自动恢复', '旧版崩溃保护无停用时刻（一次残留即永久停用），升级后一次性放开重试');
+    }
     final dis = sp.getBool(flag) ?? false;
     // ㊱v340 自动停用满24小时自动放开重试：偶发崩溃（断电/杀进程/低内存）不该永久降级
     // 数字拼播等人进设置页手动救；放开后若再次连续崩溃会重新停用（crashGuard 计数）。
@@ -936,18 +944,34 @@ class VoicePack {
       final server = await AuthStore.serverUrl();
       final tk = await AuthStore.token();
       if (server.isEmpty || tk.isEmpty) return {"ok": false, "msg": "未登录"};
-      final info = kokoro
+      var info = kokoro
           ? await AuthApi.ttsModelInfoKokoro()
           : matcha
               ? await AuthApi.ttsModelInfoMatcha()
               : await AuthApi.ttsModelInfo();
-      if (info["ok"] != true) return {"ok": false, "msg": "服务器未放置语音包"};
+      // ㊱v341 服务端尚未升级（无 matcha 端点=404）→ 回退旧默认包端点：声调修正待服务端
+      // 升级后自动生效，过渡期先保真人音、不掉数字拼播（12-21 现场「服务器未放置语音包」实锤）。
+      var legacyPack = false;
+      if (matcha && info["_status"] == 404) {
+        info = await AuthApi.ttsModelInfo();
+        legacyPack = true;
+      }
+      if (info["ok"] != true) {
+        return {
+          "ok": false,
+          "msg": info["net"] == true
+              ? "无法连接服务器，请检查局域网后重试"
+              : legacyPack
+                  ? "服务端程序待升级且未放置旧语音包，请联系管理员"
+                  : "服务器未放置语音包，请联系管理员放置后重试"
+        };
+      }
       final total = (info["size"] as num?)?.toDouble() ?? 0;
       final client = http.Client();
       final req = http.Request(
           "GET",
           Uri.parse(
-              "$server/api/tts/model${kokoro ? '/kokoro' : matcha ? '/matcha' : ''}")) // v310 Kokoro独立端点；㊱v340 matcha 独立端点
+              "$server/api/tts/model${kokoro ? '/kokoro' : matcha && !legacyPack ? '/matcha' : ''}")) // v310 Kokoro独立端点；㊱v340 matcha 独立端点；㊱v341 旧服务回退旧包
         ..headers["Authorization"] = "Bearer $tk";
       final resp = await client.send(req).timeout(const Duration(seconds: 30));
       if (resp.statusCode != 200) {
@@ -956,7 +980,7 @@ class VoicePack {
       }
       final base = await getApplicationDocumentsDirectory();
       final zipPath =
-          '${base.path}/${kokoro ? 'tts-model-kokoro' : matcha ? 'tts-model-matcha' : 'tts-model'}.zip'; // ㊱v340
+          '${base.path}/${kokoro ? 'tts-model-kokoro' : matcha && !legacyPack ? 'tts-model-matcha' : 'tts-model'}.zip'; // ㊱v340；㊱v341 回退旧包名
       final f = File(zipPath);
       if (f.existsSync()) f.deleteSync();
       final sink = f.openWrite();
@@ -969,8 +993,8 @@ class VoicePack {
       await sink.flush();
       await sink.close();
       client.close();
-      // 解压到对应音色目录（先清旧目录）
-      final dir = '${base.path}/${_dirOf(vid)}';
+      // 解压到对应音色目录（先清旧目录）；㊱v341 旧服务回退包解到 piper 目录供兜底引擎加载
+      final dir = '${base.path}/${_dirOf(legacyPack ? 'piper' : vid)}';
       try {
         Directory(dir).deleteSync(recursive: true);
       } catch (_) {}
@@ -995,7 +1019,7 @@ class VoicePack {
         _tts?.free();
       } catch (_) {}
       _tts = null;
-      if (matcha) _cleanupOldPiper(); // ㊱v340 新包就位即清旧 piper 包（约67MB）
+      if (matcha && !legacyPack) _cleanupOldPiper(); // ㊱v340 新包就位即清旧 piper 包（约67MB）；㊱v341 回退包不清
       return {"ok": true, "msg": "语音包已安装"};
     } catch (e) {
       return {"ok": false, "msg": "$e"};

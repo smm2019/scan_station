@@ -54,13 +54,17 @@ let child = null;
     T('B10 停用满24小时自动放开+清计数', ns.includes('DateTime.now().millisecondsSinceEpoch - at > 24 * 3600 * 1000') && ns.includes("LocalLog.op('语音包自动恢复'"));
     T('B11 成功建引擎清崩溃计数（偶发残留不累积）', ns.includes('if ((sp.getInt(_kCrashN) ?? 0) != 0) await sp.setInt(_kCrashN, 0);'));
     T('B12 手动重新启用清零计数/时刻', ns.includes('await sp.setInt(_kCrashN, 0); // ㊱v340 手动重新启用=清零崩溃计数') && ns.includes('await sp.remove(_kDisAt);'));
-    T('B13 旧 piper 包就位后异步清理', ns.includes('static void _cleanupOldPiper()') && ns.includes('if (matcha) _cleanupOldPiper();'));
-    T('B14 下载走 matcha 独立端点与包名', ns.includes('await AuthApi.ttsModelInfoMatcha()') && ns.includes("matcha ? '/matcha' : ''") && ns.includes("matcha ? 'tts-model-matcha' : 'tts-model'"));
+    T('B13 旧 piper 包就位后异步清理', ns.includes('static void _cleanupOldPiper()') && ns.includes('if (matcha && !legacyPack) _cleanupOldPiper();'));
+    T('B14 下载走 matcha 独立端点与包名', ns.includes('await AuthApi.ttsModelInfoMatcha()') && ns.includes("matcha && !legacyPack ? '/matcha' : ''") && ns.includes("matcha && !legacyPack ? 'tts-model-matcha' : 'tts-model'"));
     T('B15 过渡期旧 piper 发声同时后台补装 matcha', ns.includes('if (!isMatcha(vid)) {') && ns.includes('_maybeAutoDownload(); // ㊱v340 过渡期旧 piper 发声：后台补装 matcha'));
     T('B16 老音色一律迁移 matcha', ns.includes("if (v != 'matcha') {") && ns.includes("await sp.setString(_voiceKey, 'matcha');"));
     const dart = fs.readFileSync(path.join(__dirname, '..', 'lib', 'main.dart'), 'utf8');
     T('B17 设置页已装判定与播报口径一致（过渡期旧包算已装）', dart.includes('final installed = await VoicePack.ready();'));
     T('B18 设置页文案：43MB+24小时自动恢复+声调词典', dart.includes('约43MB') && dart.includes('24小时后自动恢复') && dart.includes('声调按词典修正'));
+    T('B19 ㊱v341 旧版无时刻停用标记一次性放开（升级不永久数字拼播）', ns.includes('if (sp.getBool(_flagPiper) == true && (sp.getInt(_kDisAt) ?? 0) == 0) {') && ns.includes("LocalLog.op('语音包自动恢复', '旧版崩溃保护无停用时刻"));
+    T('B20 ㊱v341 旧服务404回退旧包端点（过渡保真人音）', ns.includes('if (matcha && info["_status"] == 404) {') && ns.includes('legacyPack = true;'));
+    T('B21 ㊱v341 回退包解到 piper 目录且不清旧包', ns.includes("_dirOf(legacyPack ? 'piper' : vid)") && ns.includes('if (matcha && !legacyPack) _cleanupOldPiper();'));
+    T('B22 ㊱v341 下载失败文案区分网络/未放包/待升级', ns.includes('无法连接服务器，请检查局域网后重试') && ns.includes('服务器未放置语音包，请联系管理员放置后重试') && ns.includes('服务端程序待升级且未放置旧语音包'));
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });

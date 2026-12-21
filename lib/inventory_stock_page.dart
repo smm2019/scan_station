@@ -1892,6 +1892,7 @@ class _PPBox {
   // 离线（账本拉取失败 ledOn=null）→ onLed 回退旧口径（无出库记录即当在架），不阻断档案页。
   bool onLed = false;
   bool pendingOut = false;
+  String physKey = ""; // ㊱v341 物理框键（与服务端 boxKeyOf 同源）：整托多标签=1框
   bool get inStock =>
       !cancelled && outTime == null && onLed; // 真在库=未作废·无出库记录·账本命中
   bool get ledgerOnly => inTime == null;
@@ -2165,9 +2166,22 @@ Future<_PPData> loadPartProfile(String partNo) async {
   }
   // ㉖v107 已发未转集合（活跃领料单里 issued 但行未 transferred 的码）：卡单/在途框的诚实身份来源
   final pendOut = await RequisitionCache.loadIssuedPending();
+  // ㊱v341 物理框去重（v301 口径延伸到零件档案页）：整托多标签（同托号）=1 物理框，
+  // 键与服务端 boxKeyOf 同源（托号→同位同件→单码）。件数仍逐标签累加（兄弟标签各自件数），
+  // 框数按物理键去重——12-21 现场 8889082901 同托两标签被数成 2 框实锤。
+  final physSeen = <String>{};
+  String physKeyOf(_PPBox b) {
+    if (b.physKey.isNotEmpty) return b.physKey;
+    final pid = b.pallet.trim().toUpperCase();
+    final lu = (b.curLoc.isNotEmpty ? b.curLoc : b.inLoc).trim().toUpperCase();
+    return b.physKey = pid.isNotEmpty
+        ? 'P|$pid'
+        : (lu.isNotEmpty ? 'L|$lu|$key' : 'C|${b.barcode.toUpperCase()}');
+  }
+  bool newPhys(_PPBox b) => physSeen.add(physKeyOf(b));
   for (final b in d.boxes) {
     if (b.cancelled) {
-      d.cancelBoxes++;
+      if (newPhys(b)) d.cancelBoxes++; // ㊱v341 作废框数同样物理口径
       continue;
     }
     d.inQty += b.qty;
@@ -2186,15 +2200,15 @@ Future<_PPData> loadPartProfile(String partNo) async {
         b.outTime == null &&
         pendOut.contains(b.barcode.toUpperCase());
     if (b.outTime != null) {
-      d.outBoxes++;
+      if (newPhys(b)) d.outBoxes++; // ㊱v341 框数物理口径；件数逐标签
       d.outQty += b.qty;
     } else if (b.onLed) {
-      d.inBoxes++;
+      if (newPhys(b)) d.inBoxes++;
       d.stockQty += b.qty;
     } else if (b.pendingOut) {
-      d.pendingBoxes++;
+      if (newPhys(b)) d.pendingBoxes++;
     } else {
-      d.ghostBoxes++;
+      if (newPhys(b)) d.ghostBoxes++;
     }
   }
   d.boxes.sort((a, b) {
@@ -3331,7 +3345,8 @@ class _PartProfilePageState extends State<PartProfilePage> {
                       const SizedBox(width: 6),
                     ],
                     const Spacer(),
-                    Text("${shown.length} 框",
+                    // ㊱v341 物理框口径：整托多标签=1框（键同源服务端 boxKeyOf）
+                    Text("${shown.map((b) => b.physKey).toSet().length} 框",
                         style:
                             const TextStyle(fontSize: 12, color: Colors.grey)),
                   ])),

@@ -6756,7 +6756,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                   title: const Text("离线引擎已停用（崩溃保护）",
                       style: TextStyle(color: Colors.orange)),
                   content: const Text(
-                      "连续两次在语音合成时异常退出，已临时降级为数字拼播（24小时后自动恢复）。\n\n如确认是断电等偶发问题可立即重新启用；再次连续崩溃会再次自动停用。"),
+                      "连续两次在语音合成时异常退出，已临时降级为数字拼播（24小时后自动恢复）。\n\n旧版本遗留的停用标记升级后已自动放开；如确认是断电等偶发问题可立即重新启用；再次连续崩溃会再次自动停用。"),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(c2, false),
