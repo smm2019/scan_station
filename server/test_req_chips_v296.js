@@ -82,7 +82,7 @@ TT('A8 四终态合并arch', dart.includes('case "arch":') && dart.includes('["d
 TT('A9 全状态遍历渲染已移除', !dart.includes('for (final e in _stNames.entries)') && !dart.includes('_stNames'));
 TT('A10 进度函数在位且挂卡片', dart.includes('String? reqIssueProgress(Map r)') && dart.includes('final progTxt = reqIssueProgress(r);') && dart.includes('if (progTxt != null)'));
 TT('A11 旧格式0件冒充防护在位', dart.includes('if (!hasQty) return "🔧 已扫 $boxes 框";'));
-TT('A12 版本升档 258（12-22 v342/v343 语音自愈+防崩溃随 258 出包；须高于现场已装257/256/254/253/252/250）', fs.readFileSync(path.join(__dirname, '..', 'pubspec.yaml'), 'utf8').includes('version: 1.0.0+258'));
+TT('A12 版本升档 259（12-22 v344/v345 语音恢复自愈+入口死锁随 259 出包；须高于现场已装258/257/256/254/253/252/250）', fs.readFileSync(path.join(__dirname, '..', 'pubspec.yaml'), 'utf8').includes('version: 1.0.0+259'));
 
 console.log('\n===== v296 领料页现场反馈改造 实例证明 ' + (total - fail) + '/' + total + ' 通过 =====');
 process.exit(fail ? 1 : 0);
