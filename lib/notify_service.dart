@@ -519,9 +519,15 @@ class VoicePack {
   /// ㉖v332 音色只保留默认（用户拍板）：Kokoro 档位下架（合成慢、弱机崩溃源），
   /// 已选 Kokoro 的老设备由 voiceId() 自动回退默认并清理其模型目录；底层多音色机制保留不拆。
   /// ㊱v340 默认档 id 改 matcha（显示名不变），老设备 piper/kokoro 一律迁移。
+  /// ㊱v348 可选第二音色回归（用户拍板「保留现在的语音包，可以切换 Kokoro v1.1 官方 int8」）：
+  /// matcha 仍默认；kokoro1/kokoro56 = v1.1-zh 官方 int8 包内音色 zf_001(女)/zm_009(男)，
+  /// 旧 v1.0 kokoro0-99 档仍迁移下架（旧包声调未修）。真机确认前仅作为可切换试验档。
   static const voices = <Map<String, String>>[
     {'id': 'matcha', 'name': '标准女声（默认）'},
+    {'id': 'kokoro1', 'name': 'Kokoro 清亮女声（试验）'},
+    {'id': 'kokoro56', 'name': 'Kokoro 沉稳男声（试验）'},
   ];
+  static bool isV348Kokoro(String vid) => vid == 'kokoro1' || vid == 'kokoro56';
   static String voiceName(String id) =>
       voices.firstWhere((v) => v['id'] == id, orElse: () => voices.first)['name']!;
 
@@ -541,8 +547,9 @@ class VoicePack {
     final sp = await SharedPreferences.getInstance();
     final v = sp.getString(_voiceKey) ?? 'matcha';
     // ㊱v340 老音色一律迁移到 matcha：piper 声调缺陷（单=四声）/kokoro 已下架。
+    // ㊱v348 v1.1 试验档（kokoro1/kokoro56）放行；其余老档仍迁移并清旧目录。
     // Kokoro 旧目录立即异步清理；piper 旧目录留作过渡兜底（_engineVid），matcha 装好后再清。
-    if (v != 'matcha') {
+    if (v != 'matcha' && !isV348Kokoro(v)) {
       await sp.setString(_voiceKey, 'matcha');
       if (isKokoro(v)) {
         unawaited(() async {
@@ -714,7 +721,7 @@ class VoicePack {
         if (isKokoro(sp.getString(_voiceKey) ?? 'matcha')) {
           await sp.setString(_voiceKey, 'matcha');
         }
-        LocalLog.op('音色已回退', 'Kokoro 音色上次导致异常退出，已切回默认女声（该音色已下架，模型目录将自动清理）');
+        LocalLog.op('音色已回退', 'Kokoro 音色上次导致异常退出，已切回默认女声（该音色已停用，可在设置页重新下载试用）'); // ㊱v348 试验档可重试，不再宣称下架
       }
       // ㊱v346 崩在 matcha：一次即隔离该档并回退缩包前的 piper（真人音保住、不再反复闪退）。
       // 隔离只针对 matcha，piper 不受影响；设置页/重新下载新包可解除隔离重试。
@@ -816,7 +823,11 @@ class VoicePack {
       final tts = sherpa.OfflineTts(
         sherpa.OfflineTtsConfig(
           // ㊱v340 matcha 数字折读规则：阿拉伯数字/日期/电话按中文读出（3号→三号）
-          ruleFsts: matcha ? '$d/number.fst,$d/date.fst,$d/phone.fst' : '',
+          ruleFsts: matcha
+              ? '$d/number.fst,$d/date.fst,$d/phone.fst'
+              : isV348Kokoro(vid)
+                  ? '$d/number-zh.fst,$d/date-zh.fst,$d/phone-zh.fst' // ㊱v348 v1.1 包自带中文折读规则
+                  : '',
           model: sherpa.OfflineTtsModelConfig(
             vits: (kokoro || matcha)
                 ? const sherpa.OfflineTtsVitsModelConfig()
@@ -899,7 +910,7 @@ class VoicePack {
     try {
       if (await disabled()) return;
       if (!await installed()) {
-        _maybeAutoDownload();
+        _maybeAutoDownload(await voiceId()); // ㊱v348 补装当前档（kokoro 试验档不误下 matcha）
         return;
       }
       await _ensureEngine();
@@ -919,11 +930,11 @@ class VoicePack {
       return false;
     }
     if (!await installed(vid)) {
-      _maybeAutoDownload(); // ㉖v333 模型缺失：后台补装，本条走兜底
+      _maybeAutoDownload(vid); // ㉖v333 模型缺失：后台补装当前档（㊱v348 kokoro 试验档须补自己的包），本条走兜底
       return false;
     }
-    if (!isMatcha(vid)) {
-      _maybeAutoDownload(); // ㊱v340 过渡期旧 piper 发声：后台补装 matcha，装好后声调自动修正
+    if (!isMatcha(vid) && !isKokoro(vid)) {
+      _maybeAutoDownload(); // ㊱v340 过渡期旧 piper 发声：后台补装 matcha，装好后声调自动修正（㊱v348 kokoro 试验档不连带补 matcha）
     }
     File? sent;
     try {
