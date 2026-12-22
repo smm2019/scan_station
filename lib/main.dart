@@ -6744,34 +6744,36 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
 
   Future<void> _voicePackAction() async {
     final vid = await VoicePack.voiceId(); // ㉖v332 恒为默认音色（旧 Kokoro 选择自动回退）
+    // ㊱v345 停用态先判：ready() 在停用时返回 false，旧版把「已停用」当「未安装」→
+    // 下载成功后点行仍弹下载框，重新启用/删除入口永远到不了（12-22 现场实锤入口死锁）。
+    final dis = await VoicePack.disabled(vid);
+    if (!mounted) return;
+    if (dis) {
+      final yes = await showDialog<bool>(
+          context: context,
+          builder: (c2) => AlertDialog(
+                title: const Text("离线引擎已停用（崩溃保护）",
+                    style: TextStyle(color: Colors.orange)),
+                content: const Text(
+                    "连续两次在语音合成时异常退出，已临时降级为数字拼播（24小时后自动恢复）。\n\n旧版本遗留的停用标记升级后已自动放开；如确认是断电等偶发问题可立即重新启用；再次连续崩溃会再次自动停用。"),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(c2, false),
+                      child: const Text("保持停用")),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(c2, true),
+                      child: const Text("重新启用"))
+                ],
+              ));
+      if (yes == true) {
+        await VoicePack.setDisabled(false);
+        if (mounted) setState(() {});
+      }
+      return;
+    }
     final installed = await VoicePack.ready(); // ㊱v340 过渡期旧包兜底也算已装（与播报口径一致）
     if (!mounted) return;
     if (installed) {
-      final dis = await VoicePack.disabled(vid);
-      if (!mounted) return;
-      if (dis) {
-        final yes = await showDialog<bool>(
-            context: context,
-            builder: (c2) => AlertDialog(
-                  title: const Text("离线引擎已停用（崩溃保护）",
-                      style: TextStyle(color: Colors.orange)),
-                  content: const Text(
-                      "连续两次在语音合成时异常退出，已临时降级为数字拼播（24小时后自动恢复）。\n\n旧版本遗留的停用标记升级后已自动放开；如确认是断电等偶发问题可立即重新启用；再次连续崩溃会再次自动停用。"),
-                  actions: [
-                    TextButton(
-                        onPressed: () => Navigator.pop(c2, false),
-                        child: const Text("保持停用")),
-                    FilledButton(
-                        onPressed: () => Navigator.pop(c2, true),
-                        child: const Text("重新启用"))
-                  ],
-                ));
-        if (yes == true) {
-          await VoicePack.setDisabled(false);
-          if (mounted) setState(() {});
-        }
-        return;
-      }
       final yes = await showDialog<bool>(
           context: context,
           builder: (c2) => AlertDialog(

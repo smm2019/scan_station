@@ -74,6 +74,7 @@ let child = null;
     T('B27 ㊱v344 哨兵新鲜度窗（>10分钟残留按杀进程/断电不计崩溃）', ns.includes('var fresh = true;') && ns.includes('DateTime.now().difference(t) > const Duration(minutes: 10)') && ns.includes('if (!fresh) {'));
     T('B28 ㊱v344 重新启用重置播放器错误态', ns.includes('_vpBroken = false; // ㊱v344 重新启用一并重置播放器错误态，下次播报干净重建'));
     T('B29 ㊱v344 设置页停用态可见一键恢复按钮', dart.includes("future: VoicePack.disabled(),") && dart.includes("const Text('重新启用',") && dart.includes('离线语音已重新启用，下一条通知即用真人音色'));
+    T('B30 ㊱v345 设置页停用态先判（停用不再被当未安装弹下载框，恢复/删除入口可达）', (() => { const at = dart.indexOf('Future<void> _voicePackAction()'); const seg = dart.slice(at, at + 2600); const d = seg.indexOf('final dis = await VoicePack.disabled(vid);'); const r = seg.indexOf('final installed = await VoicePack.ready();'); return at > 0 && d > 0 && r > d; })());
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });
