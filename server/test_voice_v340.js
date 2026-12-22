@@ -60,7 +60,7 @@ let child = null;
     T('B16 老音色一律迁移 matcha', ns.includes("if (v != 'matcha') {") && ns.includes("await sp.setString(_voiceKey, 'matcha');"));
     const dart = fs.readFileSync(path.join(__dirname, '..', 'lib', 'main.dart'), 'utf8');
     T('B17 设置页已装判定与播报口径一致（过渡期旧包算已装）', dart.includes('final installed = await VoicePack.ready();'));
-    T('B18 设置页文案：43MB+24小时自动恢复+声调词典', dart.includes('约43MB') && dart.includes('24小时后自动恢复') && dart.includes('声调按词典修正'));
+    T('B18 设置页文案：70MB+24小时自动恢复+声调词典（㊱v347 官方包）', dart.includes('约70MB') && dart.includes('24小时后自动恢复') && dart.includes('声调按词典修正'));
     T('B19 ㊱v341 旧版无时刻停用标记一次性放开（升级不永久数字拼播）', ns.includes('if (sp.getBool(_flagPiper) == true && (sp.getInt(_kDisAt) ?? 0) == 0) {') && ns.includes("LocalLog.op('语音包自动恢复', '旧版崩溃保护无停用时刻"));
     T('B20 ㊱v341 旧服务404回退旧包端点（过渡保真人音）', ns.includes('if (matcha && info["_status"] == 404) {') && ns.includes('legacyPack = true;'));
     T('B21 ㊱v341 回退包解到 piper 目录且不清旧包', ns.includes("_dirOf(legacyPack ? 'piper' : vid)") && ns.includes('if (matcha && !legacyPack) _cleanupOldPiper();'));
@@ -80,6 +80,10 @@ let child = null;
     T('B32 ㊱v346 隔离即回退 piper 且旧包已清则后台补回', ns.includes("static const _kBadMatcha = 'vp_bad_matcha';") && ns.includes('if (sp.getBool(_kBadMatcha) == true) {') && ns.includes("_maybeAutoDownload('piper');") && ns.includes('if (!await installed(\'piper\')) _maybeAutoDownload(\'piper\');'));
     T('B33 ㊱v346 保留旧 piper 包不删（崩溃兜底）+ 显式下载解除隔离', ns.includes('static void _cleanupOldPiper() {}') && ns.includes('if (matcha && !legacyPack) await clearMatchaQuarantine();'));
     T('B34 ㊱v346 隔离态设置页如实展示 + 自动补装可指定档', ns.includes('static Future<bool> matchaQuarantined()') && ns.includes('离线语音引擎（新包本机不稳定，已回退旧引擎）') && ns.includes('static void _maybeAutoDownload([String? wantVid])') && ns.includes('await download(null, wantVid);'));
+    // ㊱v347 换芯保名：分发包内模型换官方 fp32 原版、文件名沿用 int8 旧约定 →
+    // 258-260 存量设备零改动识别新包（自量化 int8 在部分 ARM 工业机原生崩溃，官方组合 PC 24例零崩溃）
+    T('B35 ㊱v347 换芯保名：装配/已装判定沿用单一文件名约定（换包只动分发不动代码）', ns.includes("acousticModel: '$d/model-steps-3.int8.onnx'") && ns.includes("File('$d/model-steps-3.int8.onnx').existsSync()") && ns.includes('㊱v347 分发换芯保名'));
+    T('B36 ㊱v347 设置页文案如实标官方原版与体积', dart.includes('约70MB官方原版模型在本地') && dart.includes('约70MB官方原版中文语音模型'));
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });
