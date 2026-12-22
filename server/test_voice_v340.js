@@ -65,6 +65,10 @@ let child = null;
     T('B20 ㊱v341 旧服务404回退旧包端点（过渡保真人音）', ns.includes('if (matcha && info["_status"] == 404) {') && ns.includes('legacyPack = true;'));
     T('B21 ㊱v341 回退包解到 piper 目录且不清旧包', ns.includes("_dirOf(legacyPack ? 'piper' : vid)") && ns.includes('if (matcha && !legacyPack) _cleanupOldPiper();'));
     T('B22 ㊱v341 下载失败文案区分网络/未放包/待升级', ns.includes('无法连接服务器，请检查局域网后重试') && ns.includes('服务器未放置语音包，请联系管理员放置后重试') && ns.includes('服务端程序待升级且未放置旧语音包'));
+    // ㊱v343 空/全OOV文本原生崩溃硬闸（12-22 同版引擎实测：空串/纯空白/℃±×…/--- → Segfault 3221225477）
+    T('B23 ㊱v343 speak 空文本硬闸（trim+isEmpty 拦下不进原生）', ns.includes('text = text.trim();') && ns.includes('if (text.isEmpty || !RegExp(r\'[\\u4e00-\\u9fa5A-Za-z0-9]\').hasMatch(text)) {'));
+    T('B24 ㊱v343 硬闸位于引擎加载与哨兵之前（拦下不留哨兵不建引擎）', (() => { const g = ns.indexOf('if (text.isEmpty || !RegExp'); const e = ns.indexOf('if (!await _ensureEngine())', g); const s = ns.indexOf('sent.writeAsStringSync', g); return g > 0 && e > g && s > g; })());
+    T('B25 ㊱v343 硬闸在 VoicePack.speak 内（所有播报路径共用），外层 toLowerCase 保留', (() => { const at = ns.indexOf('static Future<bool> speak(String text) async {', ns.indexOf('class VoicePack')); const seg = ns.slice(at, at + 900); return at > 0 && seg.includes('text = text.trim();') && ns.includes('text = text.toLowerCase();'); })());
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });

@@ -852,6 +852,14 @@ class VoicePack {
     final vid = await _engineVid(); // ㊱v340 实际档：matcha 未装时旧 piper 兜底发声
     if ((_broken && _engVoice == vid && !_brokenRetryOk()) ||
         await disabled(vid)) return false; // ㉖v333 标坏限时重试
+    // ㊱v343 空/全OOV文本硬闸：matcha 原生 Generate 对空串、纯空白、全OOV（如"---"、"℃±×…"）
+    // 转 token 失败后不判空直接越界 → 原生崩溃（12-22 同版引擎子进程实测 status=3221225477，
+    // Dart 捕获不到、进程直接没了=用户报「新语音包导致软件崩溃」根因）。
+    // 闸放最前：任何引擎档都不该为空文本发声；拦下返回 false 走数字拼播→提示音兜底，绝不进原生。
+    text = text.trim();
+    if (text.isEmpty || !RegExp(r'[\u4e00-\u9fa5A-Za-z0-9]').hasMatch(text)) {
+      return false;
+    }
     if (!await installed(vid)) {
       _maybeAutoDownload(); // ㉖v333 模型缺失：后台补装，本条走兜底
       return false;
