@@ -190,7 +190,12 @@ class NotifyService {
   static Future<String> engineLabel() async {
     if (await ttsAvailable()) return "系统语音引擎";
     if (await VoicePack.disabled()) return "离线引擎已停用（崩溃保护）· 数字拼播";
-    if (await VoicePack.ready()) return "离线语音引擎";
+    if (await VoicePack.ready()) {
+      // ㊱v346 隔离回退态如实告知，别让用户以为还在用新包
+      return await VoicePack.matchaQuarantined()
+          ? "离线语音引擎（新包本机不稳定，已回退旧引擎）"
+          : "离线语音引擎";
+    }
     return "数字拼播（自带）";
   }
 
@@ -507,6 +512,7 @@ class VoicePack {
   static const _sentFile = '.vp_trying'; // 哨兵前缀：合成中崩溃则残留，后缀带音色id
   static const _kCrashN = 'vp_crash_n'; // ㊱v340 连续崩溃计数（断电/杀进程的偶发残留不再一次判死刑）
   static const _kDisAt = 'vp_dis_at'; // ㊱v340 自动停用时刻：24小时后自动放开重试
+  static const _kBadMatcha = 'vp_bad_matcha'; // ㊱v346 matcha 崩过一次即隔离，回退缩包前 piper
 
   /// ㉖v332 音色只保留默认（用户拍板）：Kokoro 档位下架（合成慢、弱机崩溃源），
   /// 已选 Kokoro 的老设备由 voiceId() 自动回退默认并清理其模型目录；底层多音色机制保留不拆。
@@ -554,26 +560,39 @@ class VoicePack {
   /// 同时后台补装 matcha；装好后旧包异步清理。引擎实例按 _engVoice（实际档）管理。
   static Future<String> _engineVid() async {
     final vid = await voiceId();
+    // ㊱v346 matcha 在本机崩过（哨兵实证）→ 隔离该档，改用缩包前的 piper 出声。
+    // 现场 259 仍崩、而 PC 同版本引擎 24 条真实文本全过：差异在缩包本身（自量化 int8
+    // 声学模型 + matcha 才需要的 jieba 词典），不能再让设备反复试崩。
+    if (isMatcha(vid)) {
+      final sp = await SharedPreferences.getInstance();
+      if (sp.getBool(_kBadMatcha) == true) {
+        if (await installed('piper')) return 'piper';
+        _maybeAutoDownload('piper'); // 旧包已被清理的设备：后台补回，本条先走兜底
+        return 'piper';
+      }
+    }
     if (await installed(vid)) return vid;
     if (isMatcha(vid) && await installed('piper')) return 'piper';
     return vid;
   }
 
-  /// ㊱v340 matcha 装好后异步清理旧 piper 包（约67MB）；失败静默下次再清
-  static bool _oldCleanBusy = false;
-  static void _cleanupOldPiper() {
-    if (_oldCleanBusy) return;
-    _oldCleanBusy = true;
-    unawaited(() async {
-      try {
-        final b = await getApplicationDocumentsDirectory();
-        final d = Directory('${b.path}/$_dirPiper');
-        if (await d.exists()) await d.delete(recursive: true);
-        final z = File('${b.path}/tts-model.zip');
-        if (z.existsSync()) z.deleteSync();
-      } catch (_) {}
-    }());
+  /// ㊱v346 是否处于「新包崩溃隔离、已回退旧引擎」态（设置页如实展示）
+  static Future<bool> matchaQuarantined() async {
+    final sp = await SharedPreferences.getInstance();
+    return sp.getBool(_kBadMatcha) == true;
   }
+
+  /// ㊱v346 用户显式重试 matcha（设置页/重新下载新包）：解除隔离，从零再试
+  static Future<void> clearMatchaQuarantine() async {
+    final sp = await SharedPreferences.getInstance();
+    await sp.remove(_kBadMatcha);
+  }
+
+  /// ㊱v340 曾用于 matcha 装好后清理旧 piper 包（约67MB）。
+  /// ㊱v346 改为**保留旧包不删**：它是 matcha 在本机崩溃时唯一的真人音兜底
+  /// （缩包前设备一直用 piper 不崩）。67MB 磁盘换「不掉数字拼播、不反复闪退」划算；
+  /// 用户可在设置页显式删除。函数保留为空实现，调用点与测试锚不变。
+  static void _cleanupOldPiper() {}
 
   /// 切换音色：持久化并丢弃当前引擎实例（下次播报按新音色重建）
   static Future<void> setVoiceId(String v) async {
@@ -658,7 +677,7 @@ class VoicePack {
         }
       } catch (_) {}
       if (hits.isEmpty) return;
-      var kokoroCrashed = false, piperCrashed = false;
+      var kokoroCrashed = false, piperCrashed = false, matchaCrashed = false;
       for (final nm in hits) {
         // ㊱v344 哨兵新鲜度：内容=合成开始时刻（speak 写入 ISO 时间）。真原生崩溃后用户
         // 几乎立即重开 App（分钟级）；残留过老（>10分钟）=合成成功后进程被杀/断电、删哨兵
@@ -679,7 +698,13 @@ class VoicePack {
           continue;
         }
         final vid = nm.substring(_sentFile.length); // '' = 历史默认
-        if (vid.isNotEmpty && isKokoro(vid)) kokoroCrashed = true; else piperCrashed = true;
+        if (vid.isNotEmpty && isKokoro(vid)) {
+          kokoroCrashed = true;
+        } else if (isMatcha(vid)) {
+          matchaCrashed = true; // ㊱v346 崩在 matcha 只隔离 matcha，不牵连缩包前的 piper
+        } else {
+          piperCrashed = true;
+        }
       }
       final sp = await SharedPreferences.getInstance();
       if (kokoroCrashed) {
@@ -688,6 +713,21 @@ class VoicePack {
           await sp.setString(_voiceKey, 'matcha');
         }
         LocalLog.op('音色已回退', 'Kokoro 音色上次导致异常退出，已切回默认女声（该音色已下架，模型目录将自动清理）');
+      }
+      // ㊱v346 崩在 matcha：一次即隔离该档并回退缩包前的 piper（真人音保住、不再反复闪退）。
+      // 隔离只针对 matcha，piper 不受影响；设置页/重新下载新包可解除隔离重试。
+      if (matchaCrashed) {
+        await sp.setBool(_kBadMatcha, true);
+        await sp.setInt(_kCrashN, 0);
+        _inited = false;
+        _engVoice = null;
+        try {
+          _tts?.free();
+        } catch (_) {}
+        _tts = null;
+        if (!await installed('piper')) _maybeAutoDownload('piper');
+        LocalLog.op('语音引擎已回退',
+            '新语音包在本机合成时异常退出，已自动回退缩包前的旧语音引擎（真人音继续可用）；如需重试新包可在设置页重新下载');
       }
       if (piperCrashed && sp.getBool(_flagPiper) != true) {
         final n = (sp.getInt(_kCrashN) ?? 0) + 1;
@@ -835,13 +875,13 @@ class VoicePack {
 
   /// ㉖v333 模型未装时后台静默补装一次（登录态+服务器有包才下）：本条消息先走兜底，
   /// 下条即真人声——修「有时退回数字语音」的主因（新装/清数据设备模型缺失只静默回退）。
-  static void _maybeAutoDownload() {
+  static void _maybeAutoDownload([String? wantVid]) {
     if (_autoDlBusy || _autoDlTried) return;
     _autoDlBusy = true;
     _autoDlTried = true;
     unawaited(() async {
       try {
-        final r = await download(null);
+        final r = await download(null, wantVid); // ㊱v346 可指定档：隔离后补回 piper
         LocalLog.op('语音包自动补装', r["ok"] == true ? '成功' : '${r["msg"]}');
       } catch (e) {
         LocalLog.op('语音包自动补装', '$e');
@@ -1095,6 +1135,8 @@ class VoicePack {
         await setDisabled(false, vid);
         LocalLog.op('语音包自动恢复', '语音包重新下载成功，崩溃保护停用标记已清除，离线语音恢复');
       }
+      // ㊱v346 显式重新下载 matcha = 用户要再试新包：解除崩溃隔离（崩了会再次自动回退旧引擎）
+      if (matcha && !legacyPack) await clearMatchaQuarantine();
       return {"ok": true, "msg": "语音包已安装"};
     } catch (e) {
       return {"ok": false, "msg": "$e"};

@@ -75,6 +75,11 @@ let child = null;
     T('B28 ㊱v344 重新启用重置播放器错误态', ns.includes('_vpBroken = false; // ㊱v344 重新启用一并重置播放器错误态，下次播报干净重建'));
     T('B29 ㊱v344 设置页停用态可见一键恢复按钮', dart.includes("future: VoicePack.disabled(),") && dart.includes("const Text('重新启用',") && dart.includes('离线语音已重新启用，下一条通知即用真人音色'));
     T('B30 ㊱v345 设置页停用态先判（停用不再被当未安装弹下载框，恢复/删除入口可达）', (() => { const at = dart.indexOf('Future<void> _voicePackAction()'); const seg = dart.slice(at, at + 2600); const d = seg.indexOf('final dis = await VoicePack.disabled(vid);'); const r = seg.indexOf('final installed = await VoicePack.ready();'); return at > 0 && d > 0 && r > d; })());
+    // ㊱v346 缩包在本机真崩（259 新鲜哨兵实证）→ 一次即隔离 matcha、自动回退缩包前 piper
+    T('B31 ㊱v346 崩在 matcha 只隔离该档（哨兵按音色三分流）', ns.includes('matchaCrashed = false;') && ns.includes('} else if (isMatcha(vid)) {') && ns.includes('matchaCrashed = true;'));
+    T('B32 ㊱v346 隔离即回退 piper 且旧包已清则后台补回', ns.includes("static const _kBadMatcha = 'vp_bad_matcha';") && ns.includes('if (sp.getBool(_kBadMatcha) == true) {') && ns.includes("_maybeAutoDownload('piper');") && ns.includes('if (!await installed(\'piper\')) _maybeAutoDownload(\'piper\');'));
+    T('B33 ㊱v346 保留旧 piper 包不删（崩溃兜底）+ 显式下载解除隔离', ns.includes('static void _cleanupOldPiper() {}') && ns.includes('if (matcha && !legacyPack) await clearMatchaQuarantine();'));
+    T('B34 ㊱v346 隔离态设置页如实展示 + 自动补装可指定档', ns.includes('static Future<bool> matchaQuarantined()') && ns.includes('离线语音引擎（新包本机不稳定，已回退旧引擎）') && ns.includes('static void _maybeAutoDownload([String? wantVid])') && ns.includes('await download(null, wantVid);'));
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });
