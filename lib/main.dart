@@ -7177,7 +7177,25 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                               width: 60,
                               child: LinearProgressIndicator(
                                   value: v / 100, minHeight: 6))
-                          : const Icon(Icons.chevron_right)),
+                          // ㊱v344 停用态把恢复入口做成可见按钮（旧版藏在一个弹窗里，
+                          // 用户不知道点哪→下载后仍数字拼播无人救）
+                          : FutureBuilder<bool>(
+                              future: VoicePack.disabled(),
+                              builder: (c3, ds) => ds.data == true
+                                  ? TextButton(
+                                      onPressed: () async {
+                                        await VoicePack.setDisabled(false);
+                                        if (mounted) setState(() {});
+                                        if (mounted) {
+                                          ScaffoldMessenger.of(context)
+                                              .showSnackBar(const SnackBar(
+                                                  content: Text(
+                                                      '离线语音已重新启用，下一条通知即用真人音色')));
+                                        }
+                                      },
+                                      child: const Text('重新启用',
+                                          style: TextStyle(fontSize: 12)))
+                                  : const Icon(Icons.chevron_right))),
                   onTap: _voicePackAction)),
           const SizedBox(height: 10),
           ElevatedButton.icon(

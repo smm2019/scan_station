@@ -69,6 +69,11 @@ let child = null;
     T('B23 ㊱v343 speak 空文本硬闸（trim+isEmpty 拦下不进原生）', ns.includes('text = text.trim();') && ns.includes('if (text.isEmpty || !RegExp(r\'[\\u4e00-\\u9fa5A-Za-z0-9]\').hasMatch(text)) {'));
     T('B24 ㊱v343 硬闸位于引擎加载与哨兵之前（拦下不留哨兵不建引擎）', (() => { const g = ns.indexOf('if (text.isEmpty || !RegExp'); const e = ns.indexOf('if (!await _ensureEngine())', g); const s = ns.indexOf('sent.writeAsStringSync', g); return g > 0 && e > g && s > g; })());
     T('B25 ㊱v343 硬闸在 VoicePack.speak 内（所有播报路径共用），外层 toLowerCase 保留', (() => { const at = ns.indexOf('static Future<bool> speak(String text) async {', ns.indexOf('class VoicePack')); const seg = ns.slice(at, at + 900); return at > 0 && seg.includes('text = text.trim();') && ns.includes('text = text.toLowerCase();'); })());
+    // ㊱v344 下载后仍数字拼播根治（12-22 现场：停用标记不清+杀进程哨兵假阳性）
+    T('B26 ㊱v344 下载成功清停用标记（换包=显式修复，新包从零重试）', ns.includes('if (await disabled(vid)) {') && ns.includes('await setDisabled(false, vid);') && ns.includes("LocalLog.op('语音包自动恢复', '语音包重新下载成功，崩溃保护停用标记已清除，离线语音恢复')"));
+    T('B27 ㊱v344 哨兵新鲜度窗（>10分钟残留按杀进程/断电不计崩溃）', ns.includes('var fresh = true;') && ns.includes('DateTime.now().difference(t) > const Duration(minutes: 10)') && ns.includes('if (!fresh) {'));
+    T('B28 ㊱v344 重新启用重置播放器错误态', ns.includes('_vpBroken = false; // ㊱v344 重新启用一并重置播放器错误态，下次播报干净重建'));
+    T('B29 ㊱v344 设置页停用态可见一键恢复按钮', dart.includes("future: VoicePack.disabled(),") && dart.includes("const Text('重新启用',") && dart.includes('离线语音已重新启用，下一条通知即用真人音色'));
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });

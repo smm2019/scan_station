@@ -629,6 +629,7 @@ class VoicePack {
     if (!v) {
       await sp.setInt(_kCrashN, 0); // ㊱v340 手动重新启用=清零崩溃计数
       await sp.remove(_kDisAt);
+      _vpBroken = false; // ㊱v344 重新启用一并重置播放器错误态，下次播报干净重建
     }
     _broken = false;
     _inited = false;
@@ -659,9 +660,24 @@ class VoicePack {
       if (hits.isEmpty) return;
       var kokoroCrashed = false, piperCrashed = false;
       for (final nm in hits) {
+        // ㊱v344 哨兵新鲜度：内容=合成开始时刻（speak 写入 ISO 时间）。真原生崩溃后用户
+        // 几乎立即重开 App（分钟级）；残留过老（>10分钟）=合成成功后进程被杀/断电、删哨兵
+        // 没跑完，属假阳性不计崩溃（12-22 现场实锤：两次杀进程误判「连续两次异常退出」停用24h）。
+        var fresh = true;
+        try {
+          final t = DateTime.tryParse(File('${b.path}/$nm').readAsStringSync().trim());
+          if (t != null &&
+              DateTime.now().difference(t) > const Duration(minutes: 10)) {
+            fresh = false;
+          }
+        } catch (_) {} // 无内容/解析失败（历史版本哨兵）按真崩溃保守计
         try {
           File('${b.path}/$nm').deleteSync();
         } catch (_) {}
+        if (!fresh) {
+          LocalLog.op('语音异常退出', '上次合成后进程被外部结束（哨兵残留过老，按杀进程/断电处理），不计崩溃、继续尝试离线语音');
+          continue;
+        }
         final vid = nm.substring(_sentFile.length); // '' = 历史默认
         if (vid.isNotEmpty && isKokoro(vid)) kokoroCrashed = true; else piperCrashed = true;
       }
@@ -1072,6 +1088,13 @@ class VoicePack {
       } catch (_) {}
       _tts = null;
       if (matcha && !legacyPack) _cleanupOldPiper(); // ㊱v340 新包就位即清旧 piper 包（约67MB）；㊱v341 回退包不清
+      // ㊱v344 下载/换包=用户显式修复动作：崩溃保护停用标记一并清除（新包从零重试），
+      // 修「下载之后还是数字拼播」——旧包停用位不清，装好新包仍被 disabled() 挡回拼播
+      // （12-22 现场实锤）。真有问题由新哨兵逻辑重新接管，不会无限崩溃。
+      if (await disabled(vid)) {
+        await setDisabled(false, vid);
+        LocalLog.op('语音包自动恢复', '语音包重新下载成功，崩溃保护停用标记已清除，离线语音恢复');
+      }
       return {"ok": true, "msg": "语音包已安装"};
     } catch (e) {
       return {"ok": false, "msg": "$e"};
