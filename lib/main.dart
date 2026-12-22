@@ -6743,8 +6743,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
   }
 
   Future<void> _voicePackAction() async {
-    final vid = await VoicePack.voiceId(); // ㊱v348 默认 matcha；可选 Kokoro v1.1 试验档（旧 kokoro0 仍自动回退）
-    final kOk = VoicePack.isKokoro(vid); // ㊱v348 文案按档分流（体积/来源如实标注）
+    final vid = await VoicePack.voiceId(); // ㉖v332 恒为默认音色（旧 Kokoro 选择自动回退）
     // ㊱v345 停用态先判：ready() 在停用时返回 false，旧版把「已停用」当「未安装」→
     // 下载成功后点行仍弹下载框，重新启用/删除入口永远到不了（12-22 现场实锤入口死锁）。
     final dis = await VoicePack.disabled(vid);
@@ -6780,9 +6779,8 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
           builder: (c2) => AlertDialog(
                 title: Text(
                     "离线语音包已安装（${VoicePack.voiceName(vid)}）"),
-                content: Text(kOk
-                    ? "约186MB Kokoro v1.1 官方模型在本地，无系统TTS时自动启用。删除后回落默认女声。"
-                    : "约125MB官方原版模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
+                content: const Text(
+                    "约125MB官方原版模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(c2, false),
@@ -6803,9 +6801,8 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
         context: context,
         builder: (c2) => AlertDialog(
               title: Text("下载${VoicePack.voiceName(vid)}语音包？"),
-              content: Text(kOk
-                  ? "从局域网服务器下载约186MB Kokoro v1.1 官方中文语音模型（仅一次，不耗外网流量）。业务词声调已按词典修正；试验音色，若本机异常退出会自动切回默认女声。"
-                  : "从局域网服务器下载约125MB官方原版中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后播报自动升级为真人音色，「单」等字的声调按词典修正。"),
+              content: const Text(
+                  "从局域网服务器下载约125MB官方原版中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后播报自动升级为真人音色，「单」等字的声调按词典修正。"),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(c2, false),
@@ -6826,76 +6823,6 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
             ? '语音包已安装，点「试听语音播报」验证'
             : '下载失败：' + (r["msg"] ?? "").toString()),
         backgroundColor: r["ok"] == true ? Colors.green : Colors.red));
-  }
-
-  /// ㊱v348 音色选择：默认 matcha 不动；Kokoro v1.1 试验档选中即切换，未装先下载，
-  /// 崩溃停用档如实提示（重新下载=显式重试）。下载成功后自动切到该档。
-  Future<void> _voicePickAction() async {
-    final cur = await VoicePack.voiceId();
-    if (!mounted) return;
-    final pick = await showDialog<String>(
-        context: context,
-        builder: (c2) => SimpleDialog(
-              title: const Text('选择播报音色'),
-              children: [
-                for (final v in VoicePack.voices)
-                  FutureBuilder<bool>(
-                      future: VoicePack.installed(v['id']),
-                      builder: (cc, ss) => RadioListTile<String>(
-                            dense: true,
-                            value: v['id']!,
-                            groupValue: cur,
-                            title: Text(v['name']!,
-                                style: const TextStyle(fontSize: 14)),
-                            subtitle: Text(
-                                v['id'] == 'matcha'
-                                    ? '官方原版约125MB，声调词典修正'
-                                    : 'Kokoro v1.1 官方包约186MB（试验）${ss.data == true ? '，已下载' : '，未下载'}',
-                                style: const TextStyle(fontSize: 11)),
-                            onChanged: (x) => Navigator.pop(c2, x),
-                          )),
-              ],
-            ));
-    if (pick == null || pick == cur || !mounted) return;
-    await VoicePack.setVoiceId(pick);
-    if (!mounted) return;
-    setState(() {});
-    if (!await VoicePack.installed(pick)) {
-      if (!mounted) return;
-      final yes = await showDialog<bool>(
-          context: context,
-          builder: (c3) => AlertDialog(
-                title: Text('下载${VoicePack.voiceName(pick)}语音包？'),
-                content: const Text(
-                    '从局域网服务器下载约186MB Kokoro v1.1 官方中文语音模型（仅一次，不耗外网流量）。业务词声调已按词典修正；若本机异常退出会自动切回默认女声。'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(c3, false),
-                      child: const Text('取消')),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(c3, true),
-                      child: const Text('下载'))
-                ],
-              ));
-      if (yes != true || !mounted) return;
-      _vpProg.value = 0;
-      final r = await VoicePack.download((p) => _vpProg.value = p, pick);
-      _vpProg.value = -1;
-      if (!mounted) return;
-      setState(() {});
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(r["ok"] == true
-              ? '音色包已安装，点「试听语音播报」验证'
-              : '下载失败：' + (r["msg"] ?? "").toString()),
-          backgroundColor: r["ok"] == true ? Colors.green : Colors.red));
-      return;
-    }
-    if (await VoicePack.disabled(pick)) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('该音色曾因异常退出被停用；可在离线语音包入口重新下载试用'),
-          backgroundColor: Colors.orange));
-    }
   }
 
   Future<void> _load() async {
@@ -7272,22 +7199,6 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                                           style: TextStyle(fontSize: 12)))
                                   : const Icon(Icons.chevron_right))),
                   onTap: _voicePackAction)),
-          // ㊱v348 音色切换（用户拍板：保留默认 matcha，可切换 Kokoro v1.1 官方 int8 试验档）
-          Card(
-              child: ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.record_voice_over_outlined,
-                      color: Color(0xFF3949AB)),
-                  title: const Text('播报音色', style: TextStyle(fontSize: 14)),
-                  subtitle: FutureBuilder<String>(
-                      future: VoicePack.voiceId(),
-                      builder: (cc, ss) => Text(
-                          ss.hasData
-                              ? '当前：${VoicePack.voiceName(ss.data!)}'
-                              : '检测中…',
-                          style: const TextStyle(fontSize: 11.5))),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _voicePickAction)),
           const SizedBox(height: 10),
           ElevatedButton.icon(
             style: ElevatedButton.styleFrom(

@@ -48,7 +48,7 @@ let child = null;
     T('B4 matcha 目录与单档音色', ns.includes("static const _dirMatcha = 'tts_model_matcha';") && ns.includes("{'id': 'matcha', 'name': '标准女声（默认）'}"));
     T('B5 过渡兜底：matcha 未装旧 piper 继续出声', ns.includes('static Future<String> _engineVid() async {') && ns.includes("if (isMatcha(vid) && await installed('piper')) return 'piper';"));
     T('B6 matcha 引擎配置（词典+声码器+jieba 目录）', ns.includes('sherpa.OfflineTtsMatchaModelConfig(') && ns.includes("acousticModel: '$d/model-steps-3.int8.onnx'") && ns.includes("vocoder: '$d/vocos-22khz-univ.int8.onnx'") && ns.includes("dictDir: '$d/dict')"));
-    T('B7 数字/日期/电话折读规则（㊱v348 kokoro 试验档接 *-zh.fst）', ns.includes("ruleFsts: matcha") && ns.includes("'$d/number.fst,$d/date.fst,$d/phone.fst'") && ns.includes("'$d/number-zh.fst,$d/date-zh.fst,$d/phone-zh.fst'"));
+    T('B7 数字/日期/电话折读规则', ns.includes("ruleFsts: matcha ? '$d/number.fst,$d/date.fst,$d/phone.fst' : ''"));
     T('B8 装包五文件硬校验（防半包怪调）', ns.includes("File('$d/model-steps-3.int8.onnx').existsSync()") && ns.includes("File('$d/vocos-22khz-univ.int8.onnx').existsSync()") && ns.includes("File('$d/lexicon.txt').existsSync()") && ns.includes("Directory('$d/dict').existsSync()"));
     T('B9 崩溃保护：连续第2次才停用+记停用时刻', ns.includes("static const _kCrashN = 'vp_crash_n';") && ns.includes("static const _kDisAt = 'vp_dis_at';") && ns.includes('if (n >= 2) {') && ns.includes('await sp.setInt(_kDisAt, DateTime.now().millisecondsSinceEpoch);'));
     T('B10 停用满24小时自动放开+清计数', ns.includes('DateTime.now().millisecondsSinceEpoch - at > 24 * 3600 * 1000') && ns.includes("LocalLog.op('语音包自动恢复'"));
@@ -56,8 +56,8 @@ let child = null;
     T('B12 手动重新启用清零计数/时刻', ns.includes('await sp.setInt(_kCrashN, 0); // ㊱v340 手动重新启用=清零崩溃计数') && ns.includes('await sp.remove(_kDisAt);'));
     T('B13 旧 piper 包就位后异步清理', ns.includes('static void _cleanupOldPiper()') && ns.includes('if (matcha && !legacyPack) _cleanupOldPiper();'));
     T('B14 下载走 matcha 独立端点与包名', ns.includes('await AuthApi.ttsModelInfoMatcha()') && ns.includes("matcha && !legacyPack ? '/matcha' : ''") && ns.includes("matcha && !legacyPack ? 'tts-model-matcha' : 'tts-model'"));
-    T('B15 过渡期旧 piper 发声同时后台补装 matcha（㊱v348 kokoro 试验档除外）', ns.includes('if (!isMatcha(vid) && !isKokoro(vid)) {') && ns.includes('_maybeAutoDownload(); // ㊱v340 过渡期旧 piper 发声：后台补装 matcha'));
-    T('B16 老音色一律迁移 matcha（㊱v348 v1.1 试验档放行）', ns.includes("if (v != 'matcha' && !isV348Kokoro(v)) {") && ns.includes("await sp.setString(_voiceKey, 'matcha');"));
+    T('B15 过渡期旧 piper 发声同时后台补装 matcha', ns.includes('if (!isMatcha(vid)) {') && ns.includes('_maybeAutoDownload(); // ㊱v340 过渡期旧 piper 发声：后台补装 matcha'));
+    T('B16 老音色一律迁移 matcha', ns.includes("if (v != 'matcha') {") && ns.includes("await sp.setString(_voiceKey, 'matcha');"));
     const dart = fs.readFileSync(path.join(__dirname, '..', 'lib', 'main.dart'), 'utf8');
     T('B17 设置页已装判定与播报口径一致（过渡期旧包算已装）', dart.includes('final installed = await VoicePack.ready();'));
     T('B18 设置页文案：125MB+24小时自动恢复+声调词典（㊱v347 官方包）', dart.includes('约125MB') && dart.includes('24小时后自动恢复') && dart.includes('声调按词典修正'));
@@ -84,10 +84,6 @@ let child = null;
     // 258-260 存量设备零改动识别新包（自量化 int8 在部分 ARM 工业机原生崩溃，官方组合 PC 24例零崩溃）
     T('B35 ㊱v347 换芯保名：装配/已装判定沿用单一文件名约定（换包只动分发不动代码）', ns.includes("acousticModel: '$d/model-steps-3.int8.onnx'") && ns.includes("File('$d/model-steps-3.int8.onnx').existsSync()") && ns.includes('㊱v347 分发换芯保名'));
     T('B36 ㊱v347 设置页文案如实标官方原版与体积', dart.includes('约125MB官方原版模型在本地') && dart.includes('约125MB官方原版中文语音模型'));
-    // ㊱v348 Kokoro v1.1 官方 int8 作为可切换第二音色（用户拍板：matcha 默认不动，真机确认后才全量）
-    T('B37 ㊱v348 双试验档音色表与放行判定', ns.includes("{'id': 'kokoro1', 'name': 'Kokoro 清亮女声（试验）'}") && ns.includes("{'id': 'kokoro56', 'name': 'Kokoro 沉稳男声（试验）'}") && ns.includes("static bool isV348Kokoro(String vid) => vid == 'kokoro1' || vid == 'kokoro56';"));
-    T('B38 ㊱v348 补装目标=当前档（kokoro 试验档不误下 matcha）', ns.includes('_maybeAutoDownload(vid); // ㉖v333 模型缺失：后台补装当前档') && ns.includes('if (!isMatcha(vid) && !isKokoro(vid)) {') && ns.includes('_maybeAutoDownload(await voiceId());'));
-    T('B39 ㊱v348 设置页音色切换入口与按档文案', dart.includes('Future<void> _voicePickAction()') && dart.includes("const Text('播报音色'") && dart.includes('约186MB Kokoro v1.1 官方') && dart.includes('await VoicePack.setVoiceId(pick);'));
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });
