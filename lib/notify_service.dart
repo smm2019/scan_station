@@ -500,7 +500,7 @@ class NotifyService {
 /// ⑯离线语音包：模型放局域网服务器，PDA 下载一次解压即用
 /// ㊱v340 默认引擎换 matcha（词典拼音+jieba 分词）：piper 的 espeak 前端把「单」折成四声
 /// 且实测 lexicon 覆盖被无视；matcha 声调由词典决定（单 dan1/行号 hang2 hao4/重新 chong2 xin1），
-/// 业务词组已入包内 lexicon.txt。㊱v347 分发换芯保名：模型换官方 fp32 原版（约70MB 包），
+/// 业务词组已入包内 lexicon.txt。㊱v347 分发换芯保名：模型换官方 fp32 原版（zip 约125MB），
 /// 文件名沿用旧约定（258-260 存量设备零改动直接识别）；自量化 int8 缩包在部分 ARM 工业机
 /// 原生层崩溃已弃用；旧 piper 67MB 兜底仍在。
 class VoicePack {

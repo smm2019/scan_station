@@ -6780,7 +6780,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
                 title: Text(
                     "离线语音包已安装（${VoicePack.voiceName(vid)}）"),
                 content: const Text(
-                    "约70MB官方原版模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
+                    "约125MB官方原版模型在本地，无系统TTS时自动启用。删除后回落数字拼播。"),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(c2, false),
@@ -6802,7 +6802,7 @@ class _SoundVibrationPageState extends State<SoundVibrationPage> {
         builder: (c2) => AlertDialog(
               title: Text("下载${VoicePack.voiceName(vid)}语音包？"),
               content: const Text(
-                  "从局域网服务器下载约70MB官方原版中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后播报自动升级为真人音色，「单」等字的声调按词典修正。"),
+                  "从局域网服务器下载约125MB官方原版中文语音模型（仅一次，不耗外网流量）。下载中可继续使用，完成后播报自动升级为真人音色，「单」等字的声调按词典修正。"),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(c2, false),
