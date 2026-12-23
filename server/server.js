@@ -10802,6 +10802,10 @@ return send(res, 200, {
             const target = rowOf(b.partNo); // ㉖v313 行下标优先+未终态回退（同零件号多行死锁修复）
             if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
             if (target.transferred) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已转MES出库（实发${issuedQty(target)}件），不可再补扫；多叫下来的框请人工返架回库，或走「直调」页出库，或留待下次开单领用` });
+            // ㊴v349 跳过行硬闸（12-23 LL2026122308224936 实锤：刘向轩跳过 6608225313 后宋明明仍扫码发走
+            // N26L200384 500件——跳过只挡"再跳过"不挡扫码，且转单按钮被跳过标记藏掉→框从账本摘除却永远
+            // 转不了MES，三处无主=幽灵在途。拍板：已跳过行不可发料，货真到了先「恢复备料」清标记再扫。）
+            if (target.skipped) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已标记无货跳过，不可发料；货已到请先点「恢复备料」恢复该行，或另开单领用` });
             // ㉖v94p 严格FIFO发料闸（用户要求"设置fifo建议只能扫建议中的码"）：
             // 白名单=该行取货建议的标签级清单（flatBoxes）+ 同托兄弟码（boxes[].allCodes，一车整托同到）
             //        + 已叫车未扫框（calledPending）+ **本单已叫车的全部码（agvCalled）**。
@@ -11028,6 +11032,9 @@ return send(res, 200, {
             const target = r.items.find(i => i.partNo === b.partNo);
             if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
             if (target.transferred) return send(res, 200, { ok: true, req: reqView(r) }); // 幂等：重复回写直接成功
+            // ㊴v349 跳过行硬闸（与扫码闸同口径）：跳过=该行0件收尾，转单必须先恢复备料走正常链路；
+            // 历史脏数据（跳过标记下已挂 issued）的补救出口是签收后「补转回写」，不走本分支。
+            if (target.skipped) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已标记无货跳过，不可转单；请先点「恢复备料」恢复该行，已签收单的历史遗留走「补转回写」` });
             target.issued = normIssued(target);
             // ㉖v103 按 PDA 实传框集合记账（11/3 事故：取消勾选撤扫后 8.6 秒无反馈，用户以为没生效重扫，
             // 撤扫完成前框被加回 issued → MES 实转 200 件而回写记 400 + 误登记 seenOut，三方不一致）。
@@ -11088,6 +11095,94 @@ return send(res, 200, {
             target.skipped = true; target.skipReason = String(b.reason || '').trim();
             hpush(`跳过 ${target.partNo}${target.skipReason ? '：' + target.skipReason : '（无库存）'}（${u.name}）`);
             finalize();
+          } else if (act === 'unskip') {
+            // ㊴v349 恢复备料：跳过行的唯一复活出口（跳过闸配套）。货真到了→清跳过标记重新开放扫码；
+            // 行上已挂的 issued 不动（正常跳过时必为空，历史脏数据由补转/补退回出口处理）。
+            if (!isWh) return send(res, 403, { ok: false, msg: '仅仓管员可恢复备料' });
+            if (r.status !== 'accepted') return send(res, 400, { ok: false, msg: `当前状态[${r.status}]不可恢复备料（已签收/已关闭单请走「补转回写」或「补退回」）` });
+            const target = rowOf(b.partNo);
+            if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
+            if (target.transferred) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已转MES出库，无需恢复` });
+            if (!target.skipped) return send(res, 400, { ok: false, msg: '该行未跳过，无需恢复' });
+            const _oldWhy = String(target.skipReason || '');
+            delete target.skipped; delete target.skipReason;
+            hpush(`恢复备料 ${target.partNo}（原跳过原因：${_oldWhy || '无'}），重新开放扫码（${u.name}）`);
+            notify(r.by, 'req_flow', `你的领料单 ${r.no}：行 ${target.partNo} 已恢复备料，仓管继续为你拣货`, r.id);
+          } else if (act === 'posttransfer') {
+            // ㊴v349 签收后补转回写（12-23 N26L200384 死锁实锤的收尾出口）：跳过行挂码+单已 done/closed，
+            // 实物已被拿走、MES 端已人工调拨——本动作只补本地三处账（transferred/seenOut/出库台账），
+            // 不调 MES 转单接口（货已走，再调=重复调拨）。前置=逐码 MES 在库核验：框仍在原仓=实物没走，拒。
+            if (!isWh) return send(res, 403, { ok: false, msg: '仅仓管员可补转回写' });
+            if (!['done', 'closed'].includes(r.status)) return send(res, 400, { ok: false, msg: '仅已签收/已关闭的单据可补转回写；备料中请先「恢复备料」走正常转单' });
+            const target = rowOf(b.partNo);
+            if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
+            if (target.transferred) return send(res, 200, { ok: true, req: reqView(r) }); // 幂等：重复补转直接成功
+            target.issued = normIssued(target);
+            const _got = issuedQty(target);
+            if (_got <= 0) return send(res, 400, { ok: false, msg: '该行没有已发标签，无需补转' });
+            const _mesNo = String(b.mesNo || '').trim();
+            if (!_mesNo) return send(res, 400, { ok: false, msg: '请填写 MES 调拨单号（在 MES 客户端完成手工调拨后取得的单号），便于对账' });
+            const _manual = b.manualConfirm === true && u.role === 'admin';
+            const _tl = r.toLoc || {};
+            const _normW = (s) => String(s || '').trim().replace(/·/g, '-');
+            const _ev = []; let _manualN = 0;
+            for (const e of target.issued) {
+              const c1 = String(e.c || '').toUpperCase(); if (!c1) continue;
+              // 双形态查询（App mesPreCheck v106b 同款）：先仅 barcode，查无再带目标仓参数
+              let q1 = await mesProxyFn('/api/v1/rawtransfer/GetBarCodeInfoOnHand', { barcode: c1 });
+              let d0 = q1.ok ? (Array.isArray(q1.data) ? q1.data[0] : q1.data) : null;
+              if (q1.ok && !d0) {
+                const q2 = await mesProxyFn('/api/v1/rawtransfer/GetBarCodeInfoOnHand', { barcode: c1, warehouseCode: _tl.WAREHOUSE_CODE || '', districtCode: _tl.DISTRICT_CODE || '', locCode: _tl.LOC_CODE || '' });
+                if (q2.ok) { q1 = q2; d0 = Array.isArray(q2.data) ? q2.data[0] : q2.data; }
+              }
+              if (!q1.ok) {
+                if (!_manual) return send(res, 400, { ok: false, msg: `MES 核验不可达（${String(q1.msg || '').slice(0, 80)}）——无法确认框 ${c1} 已调拨。请先恢复 MES 连接，或由管理员核实实物已调拨后勾选「人工确认」重试` });
+                _manualN++; _ev.push({ c: c1, at: 0, loc: '人工确认·MES未核实' }); continue;
+              }
+              if (!d0) { _ev.push({ c: c1, at: 0, loc: 'MES查无此码（已离在库体系）' }); continue; } // 查无=不在原仓，放行
+              const _w = String(d0.WAREHOUSE_NAME || ''), _d = String(d0.DISTRICT_NAME || ''), _l = String(d0.LOC_NAME || '');
+              if (!_w && !_d && !_l) { _ev.push({ c: c1, at: 0, loc: '仓/区/位全空（已调拨出在库体系，v108正面佐证）' }); continue; }
+              if (_normW(_w) && _normW(_w) === _normW(_tl.WAREHOUSE_NAME)) { _ev.push({ c: c1, at: 1, loc: `${_w}/${_d}/${_l}` }); continue; } // 已在目标仓（仓库级比对，v106b 同款）
+              if (!_manual) return send(res, 400, { ok: false, msg: `MES 显示框 ${c1} 仍在 ${_w}/${_d}/${_l}——实物未调拨，请先在 MES 客户端完成调拨到 ${_tl.WAREHOUSE_NAME || '目标仓'} 再补转` });
+              _manualN++; _ev.push({ c: c1, at: 0, loc: `${_w}/${_d}/${_l}（人工确认·MES未核实）` });
+            }
+            target.transferred = true; target.transferQty = _got;
+            target.mesNo = _mesNo; target.transferAt = Date.now(); target.transferBy = u.name; target.postFix = 1;
+            for (const e of target.issued) { const c1 = String(e.c || '').toUpperCase(); if (c1 && !db.seenOut[c1]) { db.seenOut[c1] = { at: Date.now(), no: r.no, by: u.name }; stnReleaseByShip(db, c1); } }
+            // 出库台账补记：仅补「不在台账且不在账本」的码（在账本=实物还在架，不坐实出库，v103 同款保守口径）
+            const _obCodes = new Set(); for (const o of Object.values(db.outbound || {})) for (const i of o.items || []) { const c = String(i.barcode || '').toUpperCase(); if (c) _obCodes.add(c); }
+            const _ledOn = new Set((db.ledger || []).map((x) => String(x.c || '').toUpperCase()));
+            const _miss = target.issued.filter((e) => { const c = String(e.c || '').toUpperCase(); return c && !_obCodes.has(c) && !_ledOn.has(c); });
+            let _obNo = '';
+            if (_miss.length) {
+              // 单号优先用 MES 真单号（非 SRV 前缀→镜像去重按真单保护）；撞号则退 SRV-PF 前缀补建单
+              _obNo = db.outbound[_mesNo] ? ('SRV-PF' + Date.now() + '-' + String(target.partNo || '').slice(-4)) : _mesNo;
+              let _sq = 2; while (db.outbound[_obNo] && _sq <= 20) { _obNo = 'SRV-PF' + Date.now() + '-' + String(target.partNo || '').slice(-4) + '-' + _sq; _sq++; }
+              const _dict = db.itemDict || {};
+              const _items = _miss.map((e) => { const c = String(e.c || '').toUpperCase(); const nm = String((_dict[String(target.partNo || '')] || {}).nm || '') || String(target.itemName || ''); return { code: String(target.partNo || ''), mitemCode: '', name: nm, qty: Number(e.q) || 0, barcode: c, fromLoc: String(e.l || ''), move: '人工', checked: false }; });
+              db.outbound[_obNo] = { orderNo: _obNo, createdAt: Date.now(), toLoc: [_tl.WAREHOUSE_NAME, _tl.DISTRICT_NAME, _tl.LOC_NAME].filter(Boolean).join('/') || '', operator: u.name, status: 0, linkReqNo: String(r.no || ''), items: _items, srvFix: 1, srvFixAt: Date.now(), postFix: 1 };
+              for (const e of _items) feedDict(e.code, e.name, '签收后补转');
+              db.outboundAt = new Date().toISOString(); db.outboundCount = Object.keys(db.outbound).length;
+            }
+            hpush(`📮 签收后补转 ${target.partNo} 实发${_got}件 MES单号${_mesNo}（${u.name}）${_manualN ? `〔${_manualN}框人工确认·MES未核实〕` : ''}${_obNo ? '，出库台账补记 ' + _obNo : ''}`);
+            target.reconLog = _ev;
+            pushEvent('签收后补转', String(target.partNo || ''), `${r.no} 行 ${target.partNo} 补转回写 ${_got}件（MES单号 ${_mesNo}，${u.name}${_manualN ? '，' + _manualN + '框人工确认' : ''}）`, Date.now());
+            notify(r.by, 'req_flow', `你的领料单 ${r.no}：行 ${target.partNo} 已补转回写（${_got}件，MES单号 ${_mesNo}），账实已对齐`, r.id);
+          } else if (act === 'postreturn') {
+            // ㊴v349 签收后补退回：跳过行挂码但实物其实没走（还在台面/货架）→ 把该码退回账本。
+            // 复用 unscanRollbackOne（issued 移除+原货位复挂+清墓碑+AGV 返架联动），行保持 skipped 不动。
+            if (!isWh) return send(res, 403, { ok: false, msg: '仅仓管员可补退回' });
+            if (!['done', 'closed'].includes(r.status)) return send(res, 400, { ok: false, msg: '仅已签收/已关闭的单据可补退回；备料中请用转单窗内撤扫' });
+            const target = rowOf(b.partNo);
+            if (!target) return send(res, 400, { ok: false, msg: '该零件号不在本单内' });
+            if (target.transferred) return send(res, 400, { ok: false, msg: `行 ${target.partNo} 已转MES出库，不可退回；实物若已回库请走「位置登记」补账` });
+            const _code = String(b.barcode || '').trim().toUpperCase();
+            if (!_code) return send(res, 400, { ok: false, msg: '缺少 barcode' });
+            const _rb = await unscanRollbackOne(r, target, _code, u, hpush);
+            if (_rb && _rb.noop) return send(res, 400, { ok: false, msg: `标签 ${_code} 不在该行已发记录中，无需退回` });
+            hpush(`📮 签收后补退回 ${target.partNo} 标签 ${_code}（${u.name}）`);
+            pushEvent('签收后补退回', String(target.partNo || ''), `${r.no} 行 ${target.partNo} 标签 ${_code} 退回账本（${u.name}）`, Date.now());
+            notify(r.by, 'req_flow', `你的领料单 ${r.no}：标签 ${_code} 已补退回货架账本（实物未发出）`, r.id);
           } else if (act === 'loc') {
             // 持久化转入货位（App 已用 getwarehousemodelinfo 校验过），本单所有行转同一目标位
             if (!isWh) return send(res, 403, { ok: false, msg: '仅仓管员可设置转入货位' });

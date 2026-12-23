@@ -4909,8 +4909,13 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
       if (nx2 != null) {
         setState(() => _issuePart = nx2);
       } else {
+        // ㊴v349 排除终态行：已转MES/已跳过的行不可再发，自动切行落上去=诱导扫错行
+        // （12-23 N26L200384 实锤：跳过行被自动切中后扫码发走500件却永远转不了MES）
         final next = items2.firstWhere(
-            (e) => _issuedQtyOf(e) < ((e["qty"] as num?)?.toDouble() ?? 0),
+            (e) =>
+                e["transferred"] != true &&
+                e["skipped"] != true &&
+                _issuedQtyOf(e) < ((e["qty"] as num?)?.toDouble() ?? 0),
             orElse: () => const {});
         if (!next.isEmpty)
           setState(() => _issuePart = next["partNo"].toString());
@@ -4927,6 +4932,7 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
         final row = items.firstWhere((e) => e["partNo"] == b.partNo,
             orElse: () => const {});
         if (row.isEmpty) continue;
+        if (row["transferred"] == true || row["skipped"] == true) continue; // ㊴v349 终态行不参与路线切行
         if (_issuedQtyOf(row) < ((row["qty"] as num?)?.toDouble() ?? 0))
           return b.partNo;
       }
@@ -6311,24 +6317,117 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
                                         x is Map &&
                                         (x["c"]?.toString() ?? "") == c &&
                                         x["e"] == 1);
-                                return Chip(
-                                    label: Text(
-                                        "${isEm ? "⚠" : ""}${boxQs[c] != null && boxQs[c]! > 0 ? "$c·${_fmtInvNum(boxQs[c]!)}" : c}",
-                                        style: const TextStyle(
-                                            fontSize: 10, color: Colors.white)),
-                                    backgroundColor: isEm
-                                        ? Colors.deepOrange
-                                        : (transferred
-                                            ? Colors.green.shade700
-                                            : Colors.green),
-                                    padding: EdgeInsets.zero,
-                                    labelPadding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical:
-                                            2), // ㉖v247 Chip默认labelPadding水平各8是变宽主凶(v209加·件数后3列挤成2列),收到5;件数信息保留不砍
-                                    visualDensity: VisualDensity.compact);
+                                // ㊴v349 长按标签=撤扫（备料中+仓管+未转MES）：此前撤扫唯一入口藏在
+                                // 转单确认窗里，跳过行的转单按钮又被藏掉→已扫框无任何撤销出路（死锁实锤）
+                                return GestureDetector(
+                                    onLongPress: (st == 'accepted' &&
+                                            isWh &&
+                                            !transferred &&
+                                            !_busy)
+                                        ? () async {
+                                            final yes = await showDialog<bool>(
+                                                context: context,
+                                                builder: (dc) => AlertDialog(
+                                                        title: Text("撤扫 $c？"),
+                                                        content: const Text(
+                                                            "该框将退回货架账本（原货位复挂），叫车任务联动撤销/返架。"),
+                                                        actions: [
+                                                          TextButton(
+                                                              onPressed: () =>
+                                                                  Navigator.pop(
+                                                                      dc, false),
+                                                              child: const Text(
+                                                                  "取消")),
+                                                          TextButton(
+                                                              onPressed: () =>
+                                                                  Navigator.pop(
+                                                                      dc, true),
+                                                              child: const Text(
+                                                                  "撤扫",
+                                                                  style: TextStyle(
+                                                                      color: Colors
+                                                                          .redAccent)))
+                                                        ]));
+                                            if (yes == true)
+                                              await _act("unscan", {
+                                                "partNo": item["partNo"],
+                                                "barcode": c,
+                                                "rowIdx": items.indexOf(item)
+                                              });
+                                          }
+                                        : null,
+                                    child: Chip(
+                                        label: Text(
+                                            "${isEm ? "⚠" : ""}${boxQs[c] != null && boxQs[c]! > 0 ? "$c·${_fmtInvNum(boxQs[c]!)}" : c}",
+                                            style: const TextStyle(
+                                                fontSize: 10,
+                                                color: Colors.white)),
+                                        backgroundColor: isEm
+                                            ? Colors.deepOrange
+                                            : (transferred
+                                                ? Colors.green.shade700
+                                                : Colors.green),
+                                        padding: EdgeInsets.zero,
+                                        labelPadding: const EdgeInsets.symmetric(
+                                            horizontal: 5,
+                                            vertical:
+                                                2), // ㉖v247 Chip默认labelPadding水平各8是变宽主凶(v209加·件数后3列挤成2列),收到5;件数信息保留不砍
+                                        visualDensity: VisualDensity.compact));
                               }),
                             ]),
+                            // ㊴v349 跳过行复活出口：货真到了→恢复备料清标记，重新开放扫码（服务端 unskip）
+                            if (st == 'accepted' && isWh && skipped && !transferred)
+                              Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Align(
+                                      alignment: Alignment.centerLeft,
+                                      child: OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                              foregroundColor: Colors.teal,
+                                              minimumSize: const Size(0, 32),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                      horizontal: 10)),
+                                          onPressed: _busy
+                                              ? null
+                                              : () async {
+                                                  final yes =
+                                                      await showDialog<bool>(
+                                                          context: context,
+                                                          builder: (dc) =>
+                                                              AlertDialog(
+                                                                  title: const Text(
+                                                                      "恢复备料？"),
+                                                                  content: Text(
+                                                                      "行 ${item["partNo"]} 已标记无货跳过。恢复后重新开放扫码发料。"),
+                                                                  actions: [
+                                                                    TextButton(
+                                                                        onPressed: () =>
+                                                                            Navigator.pop(
+                                                                                dc,
+                                                                                false),
+                                                                        child: const Text(
+                                                                            "取消")),
+                                                                    TextButton(
+                                                                        onPressed: () =>
+                                                                            Navigator.pop(
+                                                                                dc,
+                                                                                true),
+                                                                        child: const Text(
+                                                                            "恢复"))
+                                                                  ]));
+                                                  if (yes == true)
+                                                    await _act("unskip", {
+                                                      "partNo": item["partNo"],
+                                                      "rowIdx":
+                                                          items.indexOf(item)
+                                                    });
+                                                },
+                                          icon: const Icon(Icons.restore,
+                                              size: 15),
+                                          label: const Text("恢复备料",
+                                              style:
+                                                  TextStyle(fontSize: 12))))),
                             if (st == 'pending' &&
                                 isOwner &&
                                 List<Map>.from(_r["items"] ?? []).length > 1)
@@ -6421,6 +6520,59 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
                                   )),
                                 ]),
                               ),
+                            // ㊴v349 签收后补账出口：done/closed 单上「未转MES却挂着已扫框」的异常行
+                            // （跳过闸上线前的历史脏数据）——实物已走→补转回写；实物没走→补退回
+                            if ((st == 'done' || st == 'closed') &&
+                                isWh &&
+                                !transferred &&
+                                got > 0)
+                              Padding(
+                                  padding: const EdgeInsets.only(top: 6),
+                                  child: Row(children: [
+                                    Expanded(
+                                        child: ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                                backgroundColor:
+                                                    Colors.orange.shade700,
+                                                foregroundColor: Colors.white,
+                                                minimumSize: const Size(0, 34),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 8)),
+                                            onPressed: _busy
+                                                ? null
+                                                : () => _postTransferRow(
+                                                    item,
+                                                    items.indexOf(item)),
+                                            icon: const Icon(
+                                                Icons.playlist_add_check,
+                                                size: 15),
+                                            label: const Text("补转回写",
+                                                style:
+                                                    TextStyle(fontSize: 12)))),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                        child: OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                                foregroundColor:
+                                                    Colors.redAccent,
+                                                minimumSize: const Size(0, 34),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                        horizontal: 8)),
+                                            onPressed: _busy
+                                                ? null
+                                                : () => _postReturnRow(
+                                                    item,
+                                                    items.indexOf(item),
+                                                    codes),
+                                            icon: const Icon(
+                                                Icons.undo,
+                                                size: 15),
+                                            label: const Text("补退回",
+                                                style:
+                                                    TextStyle(fontSize: 12)))),
+                                  ])),
                           ])),
                 ),
               );
@@ -6659,6 +6811,91 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
             ));
     ctrl.dispose();
     return v;
+  }
+
+  /// ㊴v349 签收后补转回写：填 MES 手工调拨单号→服务端逐码核验→补记三处账。
+  /// MES 不可达时管理员可「人工确认」兜底（留痕）；普通仓管被拒则提示先恢复 MES。
+  Future<void> _postTransferRow(Map item, int rowIdx) async {
+    final mesNo = await _askReason("补转回写：填写 MES 调拨单号");
+    if (mesNo == null || mesNo.isEmpty) return;
+    final body = {
+      "partNo": item["partNo"],
+      "rowIdx": rowIdx,
+      "mesNo": mesNo
+    };
+    final res = await AuthApi.reqAction(
+        _r["id"].toString(), "posttransfer", {...body, "baseRev": _rev});
+    if (!mounted) return;
+    if (res["ok"] == true) {
+      await _act("posttransfer", body); // 幂等重放只为走统一刷新/toast 通道（服务端重复补转直接200）
+      return;
+    }
+    if (res["_status"] == 409 && res["code"] == "stale") {
+      await _act("posttransfer", body); // 让 _act 统一处理 409 红条
+      return;
+    }
+    final msg = (res["msg"] ?? "操作失败").toString();
+    if (Auth.isAdmin && msg.contains("人工确认")) {
+      final yes = await showDialog<bool>(
+          context: context,
+          builder: (dc) => AlertDialog(
+                  title: const Text("MES 核验不可达"),
+                  content: Text("$msg\n\n确认实物已调拨、以管理员身份人工确认补转？（留痕「人工确认·MES未核实」）"),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dc, false),
+                        child: const Text("取消")),
+                    TextButton(
+                        onPressed: () => Navigator.pop(dc, true),
+                        child: const Text("人工确认补转",
+                            style: TextStyle(color: Colors.redAccent)))
+                  ]));
+      if (yes == true)
+        await _act("posttransfer", {...body, "manualConfirm": true});
+      return;
+    }
+    widget.toast(msg);
+  }
+
+  /// ㊴v349 签收后补退回：选一个已扫标签退回货架账本（实物其实没发出的框）
+  Future<void> _postReturnRow(Map item, int rowIdx, List<String> codes) async {
+    if (codes.isEmpty) {
+      widget.toast("该行没有已发标签");
+      return;
+    }
+    String? pick = codes.length == 1 ? codes.first : null;
+    if (pick == null) {
+      pick = await showDialog<String>(
+          context: context,
+          builder: (dc) => SimpleDialog(
+                  title: const Text("选择要退回的标签"),
+                  children: codes
+                      .map((c) => SimpleDialogOption(
+                          onPressed: () => Navigator.pop(dc, c),
+                          child: Text(c)))
+                      .toList()));
+    }
+    if (pick == null || !mounted) return;
+    final yes = await showDialog<bool>(
+        context: context,
+        builder: (dc) => AlertDialog(
+                title: Text("补退回 $pick？"),
+                content: const Text("该框将退回货架账本（原货位复挂），行保持已跳过状态。仅适用于实物未发出的框。"),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(dc, false),
+                      child: const Text("取消")),
+                  TextButton(
+                      onPressed: () => Navigator.pop(dc, true),
+                      child: const Text("退回",
+                          style: TextStyle(color: Colors.redAccent)))
+                ]));
+    if (yes == true)
+      await _act("postreturn", {
+        "partNo": item["partNo"],
+        "rowIdx": rowIdx,
+        "barcode": pick
+      });
   }
 }
 
