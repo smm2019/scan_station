@@ -3572,8 +3572,13 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
     'delitem': '删行',
     'ready': '标备齐',
     'back': '退回',
-    'close': '关单'
-  }; // ㉖v208 lastAct.act 动作码→中文名（红条点名用）
+    'close': '关单',
+    'unskip': '恢复备料',
+    'posttransfer': '补转回写',
+    'postreturn': '补退回',
+    'cancelwithdraw': '撤回取消申请',
+    'cancelreject': '驳回取消申请'
+  }; // ㉖v208 lastAct.act 动作码→中文名（红条点名用）㊴v349 补补账与取消审批动作名目
   Map<String, String> _agvStat = {}; // "起点|站台" → 排队/在途/已到站（哈工库讯RCS实时状态）
   Map<String, String> _liveStn =
       {}; // ㉖v98 标签→队列项实时台号：调度分配后覆盖快照"已叫"占位（旧版chip台号停在打开弹层时的快照，分配真台号后不更新，须重开弹层才对）
@@ -6676,16 +6681,120 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
                             },
                       icon: const Icon(Icons.alarm, size: 16),
                       label: Text(st == 'accepted' ? "催备料" : "催接单"))),
-            if ((st == 'pending' || st == 'accepted') &&
-                (isOwner || Auth.isAdmin))
+            // ㊴v349 取消新规（用户 12-23 拍板）：已接单且有已扫框的单，物料员只能「申请取消」，
+            // 仓管/管理员审批同意才执行回滚；未接单/零扫码单照旧直接取消。有在途 AGV 时服务端全员硬拦。
+            if (_r["cancelReq"] is Map) ...[
+              // 审批中徽标 + 角色分流按钮
+              Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 6),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                      color: Colors.orange.shade50,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: Colors.orange.shade200)),
+                  child: Text(
+                      "⏳ 取消申请审批中：${(_r["cancelReq"] as Map)["name"] ?? ""}${((_r["cancelReq"] as Map)["reason"] ?? "").toString().isNotEmpty ? "（${(_r["cancelReq"] as Map)["reason"]}）" : ""}",
+                      style: TextStyle(
+                          fontSize: 12, color: Colors.orange.shade900))),
+              if (isOwner || Auth.isAdmin)
+                ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 92),
+                    child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.grey.shade700),
+                        onPressed: _busy
+                            ? null
+                            : () => _act("cancelwithdraw"),
+                        icon: const Icon(Icons.undo, size: 16),
+                        label: const Text("撤回申请"))),
+              if (isWh || Auth.isAdmin) ...[
+                ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 92),
+                    child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red,
+                            foregroundColor: Colors.white),
+                        onPressed: _busy
+                            ? null
+                            : () async {
+                                final yes = await showDialog<bool>(
+                                    context: context,
+                                    builder: (dc) => AlertDialog(
+                                            title: const Text("同意取消？"),
+                                            content: const Text(
+                                                "批准后已扫框自动退回货架账本，单据作废。"),
+                                            actions: [
+                                              TextButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(dc, false),
+                                                  child: const Text("再想想")),
+                                              TextButton(
+                                                  onPressed: () =>
+                                                      Navigator.pop(dc, true),
+                                                  child: const Text("同意取消",
+                                                      style: TextStyle(
+                                                          color: Colors.red)))
+                                            ]));
+                                if (yes == true)
+                                  await _act("cancel",
+                                      {"reason": "审批同意取消申请"});
+                              },
+                        icon: const Icon(Icons.check, size: 16),
+                        label: const Text("同意取消"))),
+                ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 92),
+                    child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.teal),
+                        onPressed: _busy
+                            ? null
+                            : () async {
+                                final why =
+                                    await _askReason("驳回取消申请（可写原因）");
+                                if (why == null || !mounted) return;
+                                await _act(
+                                    "cancelreject", {"reason": why});
+                              },
+                        icon: const Icon(Icons.block, size: 16),
+                        label: const Text("驳回"))),
+              ],
+            ] else if ((st == 'pending' || st == 'accepted') &&
+                (isOwner || Auth.isAdmin || isWh))
               ConstrainedBox(
                   constraints: const BoxConstraints(minWidth: 92),
                   child: OutlinedButton.icon(
                       style:
                           OutlinedButton.styleFrom(foregroundColor: Colors.red),
-                      onPressed: _busy ? null : () => _act("cancel"),
+                      onPressed: _busy
+                          ? null
+                          : () async {
+                              // 物料员对「已接单+有已扫框」的单=申请制（服务端同判据兜底）
+                              final needApply = st == 'accepted' &&
+                                  isOwner &&
+                                  !isWh &&
+                                  !Auth.isAdmin &&
+                                  List<Map>.from(_r["items"] ?? [])
+                                      .any((i) => _issuedQtyOf(i) > 0);
+                              if (needApply) {
+                                final why = await _askReason(
+                                    "申请取消（仓管审批后执行，可写原因）");
+                                if (why == null || !mounted) return;
+                                await _act("cancel", {"reason": why});
+                              } else {
+                                await _act("cancel");
+                              }
+                            },
                       icon: const Icon(Icons.close, size: 16),
-                      label: const Text("取消订单"))),
+                      label: Text(st == 'accepted' &&
+                              isOwner &&
+                              !isWh &&
+                              !Auth.isAdmin &&
+                              List<Map>.from(_r["items"] ?? [])
+                                  .any((i) => _issuedQtyOf(i) > 0)
+                          ? "申请取消"
+                          : "取消订单"))),
             // ㉖v98 关闭订单：备料中且已扫了框但决定不发（货将自动退回货架+返架联动），给单子一个体面出口
             if (st == 'accepted' &&
                 isWh &&

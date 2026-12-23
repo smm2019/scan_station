@@ -10623,7 +10623,8 @@ return send(res, 200, {
         }
 
         // 状态动作：/:id/accept|reject|scan|unscan|transfer|skip|loc|confirm|cancel|reassign|agv|rush
-        const mAct = p.match(/^\/api\/requisitions\/([\w-]+)\/(accept|reject|scan|unscan|transfer|skip|loc|confirm|cancel|reassign|agv|rush|urge|delitem|ready|back|close)$/); // ㉖v94m 断链修复：v82加unscan分支时漏改本白名单→PDA转单窗取消勾选的"撤扫"请求从未进过处理代码
+        // ㊴v349 增 unskip|posttransfer|postreturn（恢复备料/签收后补转/补退回）——白名单漏加=404，v94m 同款坑
+        const mAct = p.match(/^\/api\/requisitions\/([\w-]+)\/(accept|reject|scan|unscan|transfer|skip|loc|confirm|cancel|reassign|agv|rush|urge|delitem|ready|back|close|unskip|posttransfer|postreturn|cancelwithdraw|cancelreject)$/); // ㉖v94m 断链修复：v82加unscan分支时漏改本白名单→PDA转单窗取消勾选的"撤扫"请求从未进过处理代码
         if (req.method === 'POST' && mAct) {
           const r = findReq(mAct[1]);
           if (!r) return send(res, 404, { ok: false, msg: '领料单不存在' });
@@ -11203,7 +11204,7 @@ return send(res, 200, {
             db.users.filter(x => x.role === 'warehouse' && x.enabled).forEach(x =>
               notify(x.id, 'req_done', `${r.byName} 已签收领料单 ${r.no}`, r.id));
           } else if (act === 'cancel') {
-            if (r.by !== u.id && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅下单人或管理员可取消' });
+            if (r.by !== u.id && !isWh && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅下单人/仓管员/管理员可取消' }); // ㊴v349 仓管=审批执行人，纳入取消资格
             // ㉖v235 空转单放行取消（用户拍板三层修法第3层）：ready 态默认不可取消是防"纸面撤回
             //   已发实物"，但整单零发料的空转单（重复提交收尾）无实物、无 MES 账，取消零风险——
             //   放行给重复单一键出路；有实物/有转账的仍走原状态闸拦死。
@@ -11211,6 +11212,27 @@ return send(res, 200, {
             if (!['pending', 'accepted'].includes(r.status) && !_idleZero) return send(res, 400, { ok: false, msg: `当前状态[${r.status}]不可取消` });
             // 已有行真实转过MES：纸面取消会造成库存与MES不一致，禁止整单取消（剩余行走转单或跳过收尾）
             if (r.items.some(i => i.transferred)) return send(res, 400, { ok: false, msg: '已有行转MES出库，不能整单取消；请对剩余行转单或跳过收尾' });
+            // ㊴v349 在途硬拦（用户 12-23 拍板：已下发 AGV 不会自动停车，取消=账实分叉）：
+            // 该单有 下发中/已下发/到站 的 AGV 任务 → 全员（含仓管/管理员）一律禁取消，
+            // 先人工去 AGV 监控/RCS 撤任务或等完成。排队/失败态不拦（下方联动可自动撤）。
+            const _onWay = (db.agvQueue || []).filter(q => String(q.reqId) === r.id && ['下发中', '已下发', '到站'].includes(q.state));
+            if (_onWay.length) return send(res, 400, { ok: false, msg: `该单 ${_onWay.length} 框 AGV 任务在途（${_onWay.map(q => q.code + '[' + q.state + ']').slice(0, 3).join('、')}${_onWay.length > 3 ? '等' : ''}）——取消不会自动停车，请先到 AGV 监控/RCS 撤销任务或等任务完成，再取消` });
+            // ㊴v349 物料员申请制（用户拍板）：已接单且有已扫框的单，物料员不能直接取消——
+            // 改为「申请取消」，仓管/管理员审批同意才执行回滚。未接单/零扫码单照旧直接取消；
+            // 仓管/管理员本人取消不受审批流影响（v209 契约保留）。
+            if (r.status === 'accepted' && r.by === u.id && !isWh && u.role !== 'admin' && (r.items || []).some(i => issuedQty(i) > 0)) {
+              if (r.cancelReq) return send(res, 200, { ok: true, req: reqView(r), warn: '取消申请已在审批中，请等待仓管处理' });
+              const _reason = String(b.reason || '').trim().slice(0, 120);
+              r.cancelReq = { by: u.id, name: u.name, at: new Date().toISOString(), reason: _reason };
+              hpush(`申请取消${_reason ? '：' + _reason : ''}（${u.name}，等待仓管审批）`);
+              db.users.filter(x => x.enabled && (x.role === 'warehouse' || x.role === 'admin') && x.id !== u.id).forEach(x =>
+                notify(x.id, 'req_flow', `📋 ${u.name} 申请取消领料单 ${r.no}（已扫框在账）${_reason ? '：' + _reason : ''}，请审批`, r.id));
+              r.rev = _rev0 + 1;
+              r.lastAct = { by: u.id, name: u.name || u.id, at: new Date().toISOString(), act: 'cancel' };
+              save();
+              return send(res, 200, { ok: true, req: reqView(r), warn: '已提交取消申请，等待仓管/管理员审批同意后执行' });
+            }
+            if (r.cancelReq) { hpush(`审批同意取消申请（${r.cancelReq.name} 发起，${u.name} 批准）`); delete r.cancelReq; }
             // ㉖v209 取消须回滚"已扫未转"的框（复核实锤的地基漏洞：scan 成功即从权威账本 splice，
             // 旧版取消只清 AGV 队列、对这些框零处理 → 账本无行(已摘)+MES无账(未转)+seenOut无记(仅转单才写)
             // 三处无主=幽灵在途框，且下单人 pending/accepted 即可取消、不需 admin）。复用关单同一份
@@ -11233,6 +11255,22 @@ return send(res, 200, {
             if (qd) notify(u.id, 'req_cancel', `领料单 ${r.no} 有 ${qd} 框AGV任务已下发，取消订单不会自动停车，请到RCS调度界面取消任务`, r.id);
             if (r.acceptedBy) db.users.filter(x => x.role === 'warehouse' && x.enabled).forEach(x =>
               notify(x.id, 'req_cancel', `${u.name} 取消了领料单 ${r.no}`, r.id));
+          } else if (act === 'cancelwithdraw') {
+            // ㊴v349 撤回取消申请：申请人本人（或管理员代撤）在审批前反悔
+            if (r.by !== u.id && u.role !== 'admin') return send(res, 403, { ok: false, msg: '仅申请人或管理员可撤回取消申请' });
+            if (!r.cancelReq) return send(res, 400, { ok: false, msg: '当前没有待审批的取消申请' });
+            const _cr = r.cancelReq; delete r.cancelReq;
+            hpush(`撤回取消申请（原申请人 ${_cr.name}，${u.name} 撤回）`);
+            db.users.filter(x => x.enabled && (x.role === 'warehouse' || x.role === 'admin') && x.id !== u.id).forEach(x =>
+              notify(x.id, 'req_flow', `领料单 ${r.no} 的取消申请已被 ${u.name} 撤回，无需审批`, r.id));
+          } else if (act === 'cancelreject') {
+            // ㊴v349 驳回取消申请：仓管/管理员不同意取消，单据维持原状继续备料
+            if (!isWh) return send(res, 403, { ok: false, msg: '仅仓管员/管理员可审批取消申请' });
+            if (!r.cancelReq) return send(res, 400, { ok: false, msg: '当前没有待审批的取消申请' });
+            const _cr = r.cancelReq; delete r.cancelReq;
+            const _reason = String(b.reason || '').trim().slice(0, 120);
+            hpush(`驳回取消申请（申请人 ${_cr.name}，${u.name} 驳回）${_reason ? '：' + _reason : ''}`);
+            notify(_cr.by, 'req_flow', `你的领料单 ${r.no} 取消申请被 ${u.name} 驳回${_reason ? '：' + _reason : ''}，单据继续备料`, r.id);
           }
           // ㉖v208 乐观并发：每个成功动作统一在落库前盖新版本+操作人戳（reqView 透传给两端，刷新即见谁在动这张单）
           // urge 例外：催单只发通知不动单据实质，盖版会把他人刚打开的页面全数顶回409（噪音>价值）
