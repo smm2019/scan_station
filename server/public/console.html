@@ -41,6 +41,15 @@ nav{display:flex;gap:6px;padding:8px 12px;background:var(--card);border-bottom:1
 nav button{padding:7px 14px;background:transparent;color:var(--sub);white-space:nowrap}
 nav button.on{background:var(--pri);color:#fff}
 main{padding:14px;max-width:1280px;margin:0 auto}
+/* ㊵v354 页内多页签：打开的功能页并排挂顶部，切回保留现场（筛选/输入/滚动），×关闭；概览钉住不可关 */
+#ptabs{display:none;gap:6px;align-items:center;padding:6px 12px;background:var(--card);border-bottom:1px solid var(--line);overflow-x:auto;white-space:nowrap}
+#ptabs.on{display:flex}
+#ptabs .pt{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--line);border-radius:999px;font-size:12px;color:var(--sub);cursor:pointer;background:transparent;white-space:nowrap;user-select:none;flex:0 0 auto}
+#ptabs .pt.on{border-color:var(--pri);color:var(--pri);background:rgba(81,91,212,.08);font-weight:700}
+#ptabs .pt i{font-style:normal;opacity:.55;padding:0 2px;border-radius:50%}
+#ptabs .pt i:hover{opacity:1;color:var(--bad);background:rgba(211,47,47,.12)}
+#ptabs .ptclr{font-size:11px;color:var(--sub);cursor:pointer;padding:3px 8px;flex:0 0 auto;opacity:.75}
+#ptabs .ptclr:hover{opacity:1;color:var(--bad)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
 .kpi{padding:12px;transition:box-shadow .15s,transform .15s}.kpi .n{font-size:26px;font-weight:800;font-variant-numeric:tabular-nums}.kpi .t{color:var(--sub);font-size:12px}
 .kpi:hover{box-shadow:0 3px 14px rgba(30,40,90,.10);transform:translateY(-1px)}
@@ -142,7 +151,7 @@ a{color:var(--pri)}
 <button style="background:rgba(255,255,255,.18);color:#fff;padding:5px 10px" onclick="location.reload()">⟳</button>
 <button style="background:rgba(255,255,255,.18);color:#fff;padding:5px 10px" onclick="th()"><span id="thb">🌙</span></button>
 <button style="background:rgba(255,255,255,.18);color:#fff;padding:5px 10px" onclick="go('me')">👤 我的</button><button style="background:rgba(255,255,255,.18);color:#fff;padding:5px 10px" onclick="prefDlg()">⚙ 偏好</button><button style="background:rgba(255,255,255,.18);color:#fff;padding:5px 10px" onclick="out()">退出</button></header>
-<nav id="nav"></nav><main id="main"></main></div>
+<nav id="nav"></nav><div id="ptabs"></div><main id="main"></main></div>
 <div id="mask" class="hide"><div class="dlg" id="dlg"></div></div>
 <div id="kk" class="hide" style="position:fixed;inset:0;background:rgba(8,12,20,.5);z-index:12;display:flex;align-items:flex-start;justify-content:center;padding-top:12vh" onclick="if(event.target.id=='kk')this.classList.add('hide')"><div style="width:min(640px,94vw);background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.35)"><div style="display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--line)"><span style="color:var(--sub)">🔍</span><input id="kki" placeholder="搜功能、页面或数据：单号 / 零件号 / 标签号 / 货位…（↑↓选择 Enter直达）" style="flex:1;border:0;outline:0;background:transparent;color:var(--ink);font-size:14px" oninput="kkGo()"><kbd style="font-size:10px;color:var(--sub);border:1px solid var(--line);border-radius:4px;padding:1px 5px">Esc</kbd></div><div id="kkr" style="max-height:52vh;overflow:auto"></div></div></div>
 <div id="dwmask" onclick="closeDrawer()" style="position:fixed;inset:0;background:rgba(8,12,20,.4);z-index:13;opacity:0;pointer-events:none;transition:.25s"></div>
@@ -389,7 +398,7 @@ async function newReqGo(btn){ // ㉖v128 框数→件数换算（对齐 PDA requ
   if(j.ok){T('✅ 已提交 '+(j.req&&j.req.no||'')+(Array.isArray(j.dupWarn)?'（⚠ 与近期单据同需求，已按急料放行）':''),1);$('#mask').classList.add('hide');pgReqs()}else T('❌ '+(j.msg||'失败'))}catch(_){T('提交失败')}btn.disabled=false}
 async function webCancel(k,cx,code){if(!confirm(cx?('作废流水 '+code+'？将同步整框消账并允许重新扫码录入'):('恢复流水 '+code+'？将按原货位重登账本')))return;
  try{const j=await api('/api/scanlog/cancel',{method:'POST',body:{k,cx}});T(j.ok?('✅ '+(j.msg||'完成')):('❌ '+(j.msg||'失败')),2);if(j.ok)flowGo()}catch(_){T('操作失败')}} // ㉖⑫ 概览下钻统一入口：全量重置筛选(含搜索词/我的待办/急料/超时/视图)，杜绝"点进去空白"
-function showApp(){UiTune.serverPull();UiTune.apply();document.body.classList.remove('lgmode');if(U&&U.mustChangePw&&!document.getElementById('cpmust')){const d=document.createElement('div');d.id='cpmust';d.style.cssText='background:#fff3e0;border-bottom:2px solid #e65100;color:#bf360c;padding:7px 16px;font-size:13px;font-weight:600';d.innerHTML='⚠ 首次登录：请尽快修改初始密码 —— 点右上「⚙ 偏好」→「修改密码」区；改完此提示消失。';document.getElementById('app').insertBefore(d,document.querySelector('#app header').nextSibling||null);}try{probeSys();setInterval(probeSys,60000)}catch(_){}try{pushCfgSync();setInterval(pushCfgSync,60000)}catch(_){}$('#login').classList.add('hide');$('#app').classList.remove('hide');$('#who').textContent=`${U.name}（${U.role=='admin'?'管理员':U.role=='warehouse'?'仓管员':U.role=='inspector'?'检验员':'物料员'}）`;try{notifPoll();window._notifPollT=setInterval(notifPoll,45000)}catch(_){}shStart();pushHubStart();}
+function showApp(){UiTune.serverPull();UiTune.apply();document.body.classList.remove('lgmode');if(U&&U.mustChangePw&&!document.getElementById('cpmust')){const d=document.createElement('div');d.id='cpmust';d.style.cssText='background:#fff3e0;border-bottom:2px solid #e65100;color:#bf360c;padding:7px 16px;font-size:13px;font-weight:600';d.innerHTML='⚠ 首次登录：请尽快修改初始密码 —— 点右上「⚙ 偏好」→「修改密码」区；改完此提示消失。';document.getElementById('app').insertBefore(d,document.querySelector('#app header').nextSibling||null);}try{probeSys();setInterval(probeSys,60000)}catch(_){}try{pushCfgSync();setInterval(pushCfgSync,60000)}catch(_){}$('#login').classList.add('hide');$('#app').classList.remove('hide');$('#who').textContent=`${U.name}（${U.role=='admin'?'管理员':U.role=='warehouse'?'仓管员':U.role=='inspector'?'检验员':'物料员'}）`;try{notifPoll();window._notifPollT=setInterval(notifPoll,45000)}catch(_){}shStart();pushHubStart();if(!_mainReal){_mainReal=document.getElementById('main');ptLoad();ptProxy()}ptRender();} // ㊵v354 登录后启用页内多页签：$ 代理把 #main 渲染重定向到当前页容器，页签清单按本标签记忆恢复
 function out(){const tk=TK;try{sessionStorage.removeItem('ck_tab_tok');sessionStorage.removeItem('ck_tab_u')}catch(_){}if(localStorage.getItem('ck_tok')===tk){localStorage.removeItem('ck_tok');localStorage.removeItem('ck_u')}try{if(tk)fetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+tk},keepalive:true}).catch(()=>{})}catch(_){}location.reload()} // ㊵v353 多开根治：只注销本标签 token（服务端 logout 只删自己）；共享凭证仅当仍是自己那份才清（他人已换登新号则不动）——旧版无条件清共享 ck_tok，一个标签 401/登出会把其他标签一起打回登录页（用户实锤"只能开一个"）
 function logout(){out()} // ㊵v353 补定义：「我的」页退出按钮一直调 logout() 但全文件无此函数（点击报 ReferenceError 根本没退出）——收口到 out() 同一语义
 // ㊵v353 跨标签登录态同步：他标签换新登录→广播新凭证，停在本标签登录页的自动接管免重输；
@@ -457,8 +466,30 @@ function go(t){t=String(t||'');const _s=t.indexOf('/');const _base=_s<0?t:t.slic
  if(TAB!=='me'&&!TABS.some(t=>t[0]===TAB)){go('dash');return} // ㉞v328 未知页签（旧缓存/怪hash）静默归位概览，不弹无权不渲染undefined
  if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');if(TAB!=='dash'){go('dash');return}TAB='dash'} // ㉖v321 页面守卫：与服务端 page.* 键同口径，深链/命令面板/前进后退统一拦
  if(TAB==='agv'&&_sub&&AGVKEY[_sub])AGVTAB=AGVKEY[_sub][1]; // 深链指定子页；无子页则沿用上次所在页（保险①）
- if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);const _p=({dash:pgDash,me:pgMe,reqs:pgReqs,short:pgShort,queue:pgQueue,ledger:pgLedger,ctn:pgCtn,parts:pgParts,proj:pgProj,flow:pgFlow,inv:pgInv,fix:pgFix,insp:pgInsp,agv:pgAgv,rpt:pgRpt,ana:pgAna,exp:pgExp,dict:pgDict,trace:pgTrace,fool:pgFool,net:pgNet,admin:pgAdmin})[TAB]();if(_p&&_p.catch)_p.catch((e)=>{try{$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题或服务未重启')+'　<button class="pill" onclick="go(\''+TAB+'\')">重试</button></div>'}catch(_){}})}
+ if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);
+ if(_mainReal&&PT.views[TAB]&&PT.cur!==TAB){ptShow(TAB);ptRender();ptSave();return} // ㊵v354 已开页签切回=只换显示不重渲染：筛选/输入/滚动现场原样保留
+ if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptRender();ptSave()} // ㊵v354 进入本页：建/显本标签容器（同页重进=按原语义重渲染，渲染经 $ 代理落入本容器）
+ const _p=({dash:pgDash,me:pgMe,reqs:pgReqs,short:pgShort,queue:pgQueue,ledger:pgLedger,ctn:pgCtn,parts:pgParts,proj:pgProj,flow:pgFlow,inv:pgInv,fix:pgFix,insp:pgInsp,agv:pgAgv,rpt:pgRpt,ana:pgAna,exp:pgExp,dict:pgDict,trace:pgTrace,fool:pgFool,net:pgNet,admin:pgAdmin})[TAB]();if(_p&&_p.catch)_p.catch((e)=>{try{$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题或服务未重启')+'　<button class="pill" onclick="go(\''+TAB+'\')">重试</button></div>'}catch(_){}})}
 function navBadge(n){const b=document.querySelector('#nav button');if(!b)return;let bd=b.querySelector('.navbd');if(n>0){if(!bd){bd=document.createElement('span');bd.className='navbd';b.appendChild(bd)}bd.textContent=n>9?'9+':n}else if(bd)bd.remove()}
+// ===== ㊵v354 页内多页签：打开的功能页并排挂页签栏，每个页签独立容器保留现场（筛选/输入/滚动/展开态），切回不重渲染 =====
+// 设计：主容器 #main 变成"容器套"，每页一个 .pview；全局 $('#main') 经 ptProxy 透明重定向到当前页容器——全站几十处渲染点零改动。
+// 关闭=连容器带定时器归属一起丢弃；概览钉住不可关；上限8个自动淘汰最久未看页（概览除外）；刷新后按记忆页签清单重建（内容重新取数，页签不丢）。
+let PT={list:['dash'],views:{},cur:'dash'};
+const PT_MAX=8;
+let _mainReal=null; // 主容器真身：ptView/ptEnsure 直连真身，绝不经代理（防递归）
+function ptName(k){const t=TABS.find(x=>x[0]===k);return t?t[1]:(k==='me'?'👤 我的':k)}
+const PT_FWD='innerHTML scrollTop scrollHeight clientHeight scrollLeft querySelector querySelectorAll appendChild insertBefore removeChild contains children firstChild lastChild firstElementChild lastElementChild childElementCount';
+function ptProxy(){const m=_mainReal;if(!m||m._ptOn)return;m._ptOn=1;const get=(t,p)=>{const v=PT.views[PT.cur];const src=(v&&PT_FWD.split(' ').includes(p))?v:t;const x=src[p];return typeof x==='function'?x.bind(src):x};const set=(t,p,val)=>{const v=PT.views[PT.cur];const src=(v&&p==='innerHTML')?v:t;src[p]=val;return true};window.$=(s)=>s==='#main'?new Proxy(m,{get,set}):document.querySelector(s)}
+function ptView(k){k=k||PT.cur;return PT.views[k]||null}
+function ptEnsure(k){if(PT.views[k])return PT.views[k];const d=document.createElement('div');d.className='pview';d.dataset.pt=k;d.style.display='none';_mainReal.appendChild(d);PT.views[k]=d;if(!PT.list.includes(k)){PT.list.push(k);if(PT.list.length>PT_MAX){const old=PT.list.find(x=>x!==k&&x!=='dash'&&x!==PT.cur);if(old)ptDrop(old)}}return d}
+function ptDrop(k){const v=PT.views[k];if(v)v.remove();delete PT.views[k];PT.list=PT.list.filter(x=>x!==k)}
+function ptShow(k){for(const x in PT.views)PT.views[x].style.display=(x===k?'':'none');PT.cur=k}
+function ptSave(){try{sessionStorage.setItem('ck_ptabs',JSON.stringify(PT.list))}catch(_){}}
+function ptLoad(){try{const a=JSON.parse(sessionStorage.getItem('ck_ptabs')||'null');if(Array.isArray(a)&&a.length){PT.list=a.filter(k=>k==='dash'||k==='me'||TABS.some(t=>t[0]===k)).slice(0,PT_MAX);if(!PT.list.includes('dash'))PT.list.unshift('dash')}}catch(_){}}
+function ptRender(){const bar=document.getElementById('ptabs');if(!bar)return;if(!U||document.getElementById('app').classList.contains('hide')){bar.className='';bar.innerHTML='';return}bar.className=PT.list.length>1?'on':'';bar.innerHTML=PT.list.map(k=>`<span class="pt${k===PT.cur?' on':''}" onclick="ptGo('${k}')">${ptName(k)}${k==='dash'?'':`<i title="关闭页签" onclick="event.stopPropagation();ptClose('${k}')">✕</i>`}</span>`).join('')+(PT.list.length>1?'<span class="ptclr" onclick="ptCloseOthers()" title="只保留当前页和概览">清其他</span>':'')}
+function ptGo(k){if(k===PT.cur||!PT.views[k]){go(k);return}if(k!=='me'&&!pageOk(k)){ptClose(k);T('⛔ 无权访问该页面，请联系管理员开通');return}TAB=k;ptShow(k);if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(k);ptRender();ptSave()}
+function ptClose(k){if(k==='dash')return;const wasCur=(k===PT.cur);ptDrop(k);if(wasCur){const nx=PT.list.slice().reverse().find(x=>x!==k&&PT.views[x]);if(nx)ptGo(nx);else go('dash')}else{ptRender();ptSave()}}
+function ptCloseOthers(){for(const k of PT.list.slice())if(k!=='dash'&&k!==PT.cur)ptDrop(k);ptRender();ptSave()}
 // ===== ㉖v52 静默刷新调度器：后台照常取数，前台不打扰 =====
 // 规则：①你正在输入/选中文字/弹窗开着/刚有过鼠标键盘动作(3秒内) → 本轮直接跳过，不取数也不改画面
 //      ②取数后内容指纹没变 → 完全不重绘（多数情况）
@@ -474,7 +505,7 @@ function srQuiet(){if(SR.busy)return false;if(document.hidden)return false;
  const s=window.getSelection&&window.getSelection();if(s&&String(s).length>0)return false; // 正在选中文字
  if(Date.now()-SR.lastAct<3000)return false; // 刚操作过，等一等
  return true;}
-function srScrollables(){const out=[];for(const rid of ['main','agvbody','drawer','dlg']){const r=document.getElementById(rid);if(!r)continue;if(r.scrollHeight>r.clientHeight+8)out.push(r);try{r.querySelectorAll('*').forEach((e)=>{if(e.scrollHeight>e.clientHeight+8)out.push(e)})}catch(_){}}return out}
+function srScrollables(){const out=[];for(const rid of ['main','agvbody','drawer','dlg']){let r=null;if(rid==='main'){if(typeof PT!=='undefined'&&PT&&PT.views&&PT.cur)r=PT.views[PT.cur]||null;if(!r&&typeof _mainReal!=='undefined'&&_mainReal)r=_mainReal}else{r=document.getElementById(rid)}if(!r)continue;if(r.scrollHeight>r.clientHeight+8)out.push(r);try{r.querySelectorAll('*').forEach((e)=>{if(e.scrollHeight>e.clientHeight+8)out.push(e)})}catch(_){}}return out} // ㊵v354 多页签：main 只枚举当前页容器（隐藏页高度为0本就不入选；直连容器不走 $ 代理，沙箱无 DOM 也安全）
 function srScroll(){const a=[];try{const w=window.scrollY||document.documentElement.scrollTop||0;if(w)a.push(['w',w])}catch(_){}srScrollables().forEach((e,i)=>{if(e.scrollTop)a.push([i,e.scrollTop])});return a}
 function srRestore(a){if(!a||!a.length)return;const list=srScrollables();for(const it of a){if(it[0]==='w'){try{window.scrollTo(0,it[1])}catch(_){}}else{const e=list[it[0]];if(e)try{e.scrollTop=it[1]}catch(_){}}}}
 // 静默刷新包装：fn 为原刷新函数（需支持 silent 参数），elSel 为内容容器选择器
@@ -3109,7 +3140,7 @@ const UiTune = {
     if (out[0] !== 'dash') { out = out.filter((k) => k !== 'dash'); out.unshift('dash') }
     return out.map((k) => [k, nm[k]]);
   },
-  renderNav() { const nav = $('#nav'); if (!nav || !U || $('#app').classList.contains('hide')) return; nav.innerHTML = this.tabs().map(([k, n]) => `<button class="${k == TAB ? 'on' : ''}" onclick="go('${k}')">${n || k}</button>`).join(''); /* ㉞v328 缺名兜底显示键名，绝不再渲染undefined */ navBadge(window._lastRed || 0) },
+  renderNav() { const nav = $('#nav'); if (!nav || !U || $('#app').classList.contains('hide')) return; nav.innerHTML = this.tabs().map(([k, n]) => `<button class="${k == TAB ? 'on' : ''}" onclick="go('${k}')">${n || k}</button>`).join(''); /* ㉞v328 缺名兜底显示键名，绝不再渲染undefined */ navBadge(window._lastRed || 0); if (typeof ptRender === 'function') ptRender() },
   enter(k) { const now = Date.now(); this.settle(now); this._c = k; this._at = now },
   settle(at) {
     const now = at || Date.now();

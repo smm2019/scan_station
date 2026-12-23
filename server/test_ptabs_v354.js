@@ -1,0 +1,141 @@
+// ㊵v354 页内多页签契约（纯前端，不起服务）
+// 背景：用户要「同一个网页里几个功能页并开、切回不丢状态」（豆包路线①：多容器+显示隐藏）。
+// 实现：#main 变容器套，每页一个 .pview；$('#main') 经 Proxy 透明重定向到当前页容器（全站渲染点零改动）；
+//   已开页签切回只换 display 不重渲染（筛选/输入/滚动现场保留）；概览钉住不可关；上限8自动淘汰；
+//   sessionStorage 记页签清单（刷新恢复）；ptGo 前重过 pageOk（权限收紧即时生效）。
+// ★ 断言：H 结构锚（骨架/CSS/代理/切回短路/权限复核/淘汰/记忆）+ V 沙箱行为（代理读写落对容器、
+//   切换不重渲染、关闭落点、概览不可关、清其他、上限淘汰）+ F 全量内联语法闸。
+// ★ 沙箱只抽 PT 段（let PT= 到 // ===== ㉖v52 静默刷新调度器 之前），mock 最小 DOM，不执行全站脚本。
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const HTML = path.join(__dirname, 'public', 'console.html');
+let pass = 0, fail = 0;
+const T = (id, cond, note) => { if (cond) { pass++; console.log('PASS ' + id + (note ? '  ' + note : '')); } else { fail++; console.log('FAIL ' + id + (note ? '  [' + note + ']' : '')); } };
+
+const src = fs.readFileSync(HTML, 'utf8');
+
+// ===== H 结构锚 =====
+T('H1 骨架含页签栏容器', src.includes('<nav id="nav"></nav><div id="ptabs"></div><main id="main"></main>'), '');
+T('H2 页签栏样式存在', src.includes('#ptabs{display:none') && src.includes('#ptabs.on{display:flex}'), '');
+T('H3 go() 已开页签切回短路（不重渲染）', src.includes("if(_mainReal&&PT.views[TAB]&&PT.cur!==TAB){ptShow(TAB);ptRender();ptSave();return}"), '');
+T('H4 go() 首次进入建容器', src.includes('if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptRender();ptSave()}'), '');
+T('H5 showApp 启用代理并恢复页签清单', src.includes("if(!_mainReal){_mainReal=document.getElementById('main');ptLoad();ptProxy()}ptRender();"), '');
+T('H6 ptGo 前重过页面权限（收紧即时生效）', src.includes("if(k!=='me'&&!pageOk(k)){ptClose(k);T('⛔ 无权访问该页面，请联系管理员开通');return}"), '');
+T('H7 概览钉住不可关', src.includes("function ptClose(k){if(k==='dash')return"), '');
+T('H8 页签清单落 sessionStorage（每标签独立）', src.includes("sessionStorage.setItem('ck_ptabs',JSON.stringify(PT.list))"), '');
+T('H9 $ 代理只劫持 #main，其余选择器原样', src.includes("window.$=(s)=>s==='#main'?new Proxy(m,{get,set}):document.querySelector(s)"), '');
+T('H10 静默刷新滚动枚举直连当前页容器（不走代理）', src.includes("if(typeof PT!=='undefined'&&PT&&PT.views&&PT.cur)r=PT.views[PT.cur]||null"), '');
+T('H11 renderNav 联动页签栏重绘', src.includes("if (typeof ptRender === 'function') ptRender()"), '');
+// v353 会话锚不被破坏
+T('H12 v353 每标签会话锚仍在', src.includes("let TK=sessionStorage.getItem('ck_tab_tok')||localStorage.getItem('ck_tok')") && src.includes('function logout(){out()}'), '');
+// perm_v321 H5 守卫锚不被破坏
+T('H13 v321 go() 页面守卫锚仍在', src.includes("if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');"), '');
+
+// ===== V 沙箱行为：抽 PT 段真实代码执行 =====
+const i0 = src.indexOf('let PT={');
+const i1 = src.indexOf('// ===== ㉖v52 静默刷新调度器');
+if (i0 < 0 || i1 < 0 || i1 <= i0) { T('V0 PT 段抽取', false, 'i0=' + i0 + ' i1=' + i1); }
+else {
+  const seg = src.slice(i0, i1);
+  // 最小 DOM mock：元素=普通对象+children；document.querySelector 按 id 找
+  const mkEl = (id) => ({ id, innerHTML: '', className: '', style: {}, dataset: {}, children: [], _removed: false,
+    appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
+    remove() { this._removed = true; if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); },
+    querySelector() { return null; }, querySelectorAll() { return []; },
+    classList: { _s: new Set(), contains(c) { return this._s.has(c); }, add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); } } });
+  const els = { main: mkEl('main'), ptabs: mkEl('ptabs'), app: mkEl('app') };
+  const store = {};
+  const ctx = {
+    console,
+    TABS: [['dash', '📊 概览'], ['reqs', '📋 领料单'], ['ledger', '📦 货位账本'], ['flow', '🌊 流水在线'], ['queue', '🚦 备料看板'], ['ctn', '🗃 容器管理'], ['parts', '🧩 零件档案'], ['proj', '📦 项目'], ['short', '🧯 缺料反馈']],
+    TAB: 'dash', U: { name: 'x', features: {} },
+    document: { getElementById: (id) => els[id] || null, querySelector: (s) => els[String(s).replace('#', '')] || null, createElement: () => mkEl('') },
+    sessionStorage: { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: (k) => { delete store[k]; } },
+    location: { hash: '' },
+    window: {},
+    pageOk: () => true,
+    agvCurHash: () => ctx.TAB,
+    UiTune: { renderNav() {}, enter() {} },
+    T: () => {},
+    go: (k) => { ctx.__goCalled = k; }, // 记录回落 go 调用（沙箱不执行真 go）
+    setTimeout, clearTimeout,
+  };
+  ctx.window = ctx; // window.$ 赋值落到 ctx
+  vm.createContext(ctx);
+  try {
+    vm.runInContext(seg + '\n;globalThis.__x={get PT(){return PT},PT_MAX,ptEnsure,ptShow,ptDrop,ptGo,ptClose,ptCloseOthers,ptRender,ptLoad,ptSave,ptProxy,ptView,setMainReal:(m)=>{_mainReal=m},getMainReal:()=>_mainReal};', ctx, { timeout: 5000 });
+    const X = ctx.__x;
+    X.setMainReal(els.main);
+    T('V0 PT 段沙箱执行成功', !!X, '');
+
+    // 代理：写入落当前页容器，不碰真身
+    X.ptEnsure('dash'); X.ptShow('dash'); X.ptProxy();
+    ctx.$('#main').innerHTML = '<b>dash-content</b>';
+    T('V1 $ 代理写入落当前页容器', X.ptView('dash').innerHTML === '<b>dash-content</b>' && els.main.innerHTML === '', 'main.innerHTML=' + els.main.innerHTML);
+    T('V2 非 #main 选择器不受代理影响', ctx.$('#ptabs') === els.ptabs, '');
+
+    // 开第二页：渲染互不串
+    X.ptEnsure('reqs'); X.ptShow('reqs'); ctx.TAB = 'reqs';
+    ctx.$('#main').innerHTML = '<b>reqs-filter-kept</b>';
+    T('V3 第二页渲染落自己容器', X.ptView('reqs').innerHTML === '<b>reqs-filter-kept</b>', '');
+    T('V4 第一页现场未被覆盖', X.ptView('dash').innerHTML === '<b>dash-content</b>', '');
+    T('V5 隐藏页 display=none 当前页显示', X.ptView('dash').style.display === 'none' && X.ptView('reqs').style.display === '', '');
+
+    // 切回：ptGo 不重渲染（容器内容原样）、TAB 同步、清单入 sessionStorage
+    X.ptGo('dash');
+    T('V6 ★切回已开页签内容原样（不重渲染）', X.ptView('dash').innerHTML === '<b>dash-content</b>' && X.ptView('dash').style.display === '', '');
+    T('V7 切回同步 TAB 与当前页', ctx.TAB === 'dash' && X.PT.cur === 'dash', '');
+    T('V8 页签清单已记忆', JSON.parse(store.ck_ptabs || '[]').includes('reqs'), 'ck_ptabs=' + store.ck_ptabs);
+
+    // 概览不可关 + 关当前页落点
+    X.ptClose('dash');
+    T('V9 概览钉住不可关', X.PT.list.includes('dash') && !!X.ptView('dash'), '');
+    X.ptGo('reqs'); X.ptClose('reqs');
+    T('V10 关当前页→落回剩余页且容器已丢弃', X.PT.cur === 'dash' && !X.ptView('reqs') && !X.PT.list.includes('reqs'), 'cur=' + X.PT.cur);
+
+    // 上限淘汰：连开超过 PT_MAX，概览始终保留
+    for (const k of ['ledger', 'flow', 'queue', 'ctn', 'parts', 'proj', 'short']) { X.ptEnsure(k); X.ptShow(k); }
+    T('V11 超上限自动淘汰（≤8）且概览保留', X.PT.list.length <= X.PT_MAX && X.PT.list.includes('dash'), 'list=' + X.PT.list.join(','));
+    T('V12 淘汰页容器同步移除（无僵尸DOM）', Object.keys(X.PT.views).length === X.PT.list.length, 'views=' + Object.keys(X.PT.views).length + ' list=' + X.PT.list.length);
+
+    // 清其他：只留概览+当前
+    X.ptCloseOthers();
+    T('V13 清其他只留概览与当前页', X.PT.list.length === 2 && X.PT.list.includes('dash') && X.PT.list.includes(X.PT.cur), 'list=' + X.PT.list.join(','));
+
+    // 权限收紧：ptGo 复核失败→关页签+提示
+    ctx.pageOk = () => false;
+    X.ptEnsure('flow'); X.ptShow('flow'); ctx.TAB = 'flow';
+    let toasted = 0; ctx.T = () => { toasted++; };
+    X.ptGo('flow'); // 当前页自身 → 走 go() 原语义（go 内有守卫），沙箱记录
+    X.ptEnsure('ledger'); // 开新页后从别处切回 flow 应被拦
+    X.ptShow('ledger'); ctx.TAB = 'ledger';
+    X.ptGo('flow');
+    T('V14 ★权限收紧后切回被拦且页签关闭', !X.PT.list.includes('flow') && toasted >= 1, 'toasted=' + toasted);
+    ctx.pageOk = () => true;
+
+    // ptLoad：恢复记忆清单（过滤未知键、概览必在）
+    store.ck_ptabs = JSON.stringify(['reqs', 'ghostkey', 'ledger']);
+    X.PT.list = ['dash'];
+    X.ptLoad();
+    T('V15 刷新恢复清单：滤未知键+概览必在', X.PT.list[0] === 'dash' && X.PT.list.includes('reqs') && !X.PT.list.includes('ghostkey'), 'list=' + X.PT.list.join(','));
+
+    // ptRender：单页签不显示栏，多页签显示
+    X.PT.list = ['dash']; X.PT.cur = 'dash'; X.ptRender();
+    const hideCls = els.ptabs.className;
+    X.PT.list = ['dash', 'reqs']; X.ptRender();
+    T('V16 页签栏单页隐藏多页显示', hideCls === '' && els.ptabs.className === 'on', '');
+    T('V17 页签栏含关闭钮与清其他', els.ptabs.innerHTML.includes('ptClose') && els.ptabs.innerHTML.includes('ptCloseOthers'), '');
+  } catch (e) {
+    T('V0 PT 段沙箱执行成功', false, e && e.message);
+  }
+}
+
+// ===== F 全量内联语法闸（console.html 改动铁律） =====
+{ const blocks = [...src.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+  let okAll = true, err = '';
+  for (const b of blocks) { try { new Function(b); } catch (e) { okAll = false; err = e.message; break; } }
+  T('F1 全量内联 JS 语法闸（' + blocks.length + ' 块）', okAll, err); }
+
+console.log('\n结果: ' + pass + ' 过 / ' + fail + ' 挂');
+process.exit(fail ? 1 : 0);
