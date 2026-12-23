@@ -9346,11 +9346,27 @@ return send(res, 200, {
             const hits = [];
             for (const r of db.requisitions || []) {
               if (!['pending', 'accepted', 'ready'].includes(r.status)) continue;
-              const it = (r.items || []).find((i) => String(i.partNo || '').toUpperCase() === cpn);
+              // ㊵v351 与发料闸同口径（12-23 N26L230123 实锤：弹「金先发要的料」→点去发料被严格FIFO拦=两套口径打架）：
+              // ①已跳过/已转MES行不可发（v349 :10809 / v94 :10805 硬闸），不算归属；同零件多行优先取未终态行（v313 rowOf 同语义）
+              const it = (r.items || []).find((i) => String(i.partNo || '').toUpperCase() === cpn && !i.skipped && !i.transferred);
               if (!it) continue;
               const iss = (it.issued || []).reduce((s, x) => s + (Number(x.q) || 0), 0);
               const need = (Number(it.qty) || 0) - iss;
               if (need <= 0) continue;
+              // ②严格FIFO开启时核对本框可发性：白名单=盖章池∪同托兄弟码∪本单已叫车（与发料闸 v94p/v176 白名单逐项同构）。
+              //   本框不在名单=点「去发料」必被拦，弹了误导 → 不算归属（宁少弹勿误导）；名单空不因此排除（发料闸同口径也不拦，交其兜底）。
+              if (P().strictFifo === 1) {
+                const _excl = new Set((it.issued || []).map((e) => String(typeof e === 'string' ? e : (e && e.c) || '').toUpperCase()));
+                const _sg = pickSuggest(it.partNo, need, _excl, agvMapOf(it), it.sugCodes);
+                const _allow = new Set();
+                for (const bx of (_sg.boxes || [])) { for (const c of (bx.allCodes || bx.codes || [])) _allow.add(String(c).toUpperCase()); for (const bi of (bx.items || [])) _allow.add(String(bi.c).toUpperCase()); }
+                for (const f of (_sg.flatBoxes || [])) _allow.add(String(f.c || '').toUpperCase());
+                for (const f of (_sg.calledPending || [])) _allow.add(String(f.c || '').toUpperCase());
+                for (const e of (it.agvCalled || [])) _allow.add(String(e.c || '').toUpperCase());
+                for (const c of (_sg.sugAll || [])) _allow.add(String(c).toUpperCase());
+                _allow.delete('');
+                if (_allow.size && !_allow.has(cs)) continue;
+              }
               hits.push({ by: String(r.byName || ''), no: String(r.no || ''), rid: String(r.id || ''), need, rush: !!r.rush || it.rush === true }); // 行级急料同口径（lineRush）
             }
             hits.sort((a, b) => (b.rush ? 1 : 0) - (a.rush ? 1 : 0)); // 稳定排序：急单先，同级保持原序
