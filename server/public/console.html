@@ -149,7 +149,9 @@ a{color:var(--pri)}
 <div id="drawer" style="position:fixed;top:0;right:0;height:100%;width:min(720px,96vw);background:var(--card);border-left:1px solid var(--line);box-shadow:-8px 0 30px rgba(0,0,0,.18);z-index:14;transform:translateX(100%);transition:.28s ease;display:flex;flex-direction:column"><div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line)"><b id="dw_t" style="flex:1;font-size:17px"></b><button class="pill q" id="dw_fs" style="padding:3px 10px" title="全屏 / 还原" onclick="dwFull()">⛶</button><button class="pill q" style="padding:3px 10px" onclick="closeDrawer()">✕</button></div><div id="dw_b" style="flex:1;overflow:auto;padding:16px 22px;font-size:13.5px"></div></div>
 <script>
 const $=s=>document.querySelector(s),T=(m,g,fn)=>{const e=document.createElement('div');e.className='toast';if(g)e.style.background='var(--ok)';e.textContent=m;if(fn){e.style.cursor='pointer';e.title='点击查看全文';e.onclick=()=>{try{fn()}catch(_){}e.remove()}}document.body.appendChild(e);setTimeout(()=>e.remove(),fn?6500:3200)}; /* ㉞v329 第三参=点击回调（通知全文），无回调行为与旧版逐字一致 */
-let TK=localStorage.getItem('ck_tok')||'',U=JSON.parse(localStorage.getItem('ck_u')||'null'),TAB='dash',TM={},PF={},URS=30; // ㉖ URS=指挥舱页面自动刷新秒数（参数配置 uiRefreshSec，登录/心跳下发）
+let TK=sessionStorage.getItem('ck_tab_tok')||localStorage.getItem('ck_tok')||'',U=JSON.parse(sessionStorage.getItem('ck_tab_u')||localStorage.getItem('ck_u')||'null'),TAB='dash',TM={},PF={},URS=30; // ㉖ URS=指挥舱页面自动刷新秒数（参数配置 uiRefreshSec，登录/心跳下发） ㊵v353 每标签独立会话（sessionStorage 优先）：一个标签退出/过期不再连坐清掉其他标签的共享凭证——多开根治第一层
+function sessPut(){try{if(TK)sessionStorage.setItem('ck_tab_tok',TK);if(U)sessionStorage.setItem('ck_tab_u',JSON.stringify(U))}catch(_){}} // ㊵v353 本标签会话落 sessionStorage（复制标签页会带走副本=合法，各自独立续命）
+sessPut(); // ㊵v353 启动即把继承来的凭证固化为本标签私有（此后 localStorage 被谁清都不影响本标签）
 const hasFeat=(k)=>!!(U&&(U.features||{})[k]); // ㉖v321 统一权限判定：登录/心跳下发的已是合并后有效权限（角色矩阵+用户例外），前端只读这一处
 const pageOk=(k)=>{if(k==='dash'||k==='me')return true;if(!TABS.some(t=>t[0]===k))return false;const f=(U&&U.features)||{};return ('page.'+k in f)?f['page.'+k]===true:true}; // ㉖v321 页面键缺失=旧服务未升级，放行避免导航空白；㉞v328 概览=基线页恒可见（矩阵关不掉，兜底页自拦误报实锤）；未知页签一律拦（旧缓存怪键不再放行渲染undefined）
 const featOr=(k,fb)=>{const f=(U&&U.features)||{};return (k in f)?f[k]===true:fb}; // ㉖v321 操作键同款兜底：新服务读合并值（在线改/用户例外即时生效），旧服务缺键回落原角色规则保效
@@ -162,7 +164,7 @@ async function api(p,o={}){o.headers=Object.assign({'Content-Type':'application/
  return r.json()}
 async function doLogin(){const u=$('#lu').value.trim(),p=$('#lp').value;$('#le').textContent='';
  try{if(!localStorage.getItem('ck_dev'))localStorage.setItem('ck_dev','WEB-'+Math.random().toString(36).slice(2,8).toUpperCase());const _lgo=async()=>{const rr=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p,dev:localStorage.getItem('ck_dev'),kind:'web'})});return await rr.json();};let j;try{j=await _lgo();}catch(e0){await new Promise(s0=>setTimeout(s0,600));j=await _lgo();}
- if(!j.ok){$('#le').textContent=j.msg||'登录失败';return}TK=j.token;U=Object.assign({},j.user,{features:j.features||{}});PF=j.prefs||{};kkUseLoad();UiTune.serverPull();UiTune.apply();if(j.uiRefreshSec)URS=j.uiRefreshSec;if('theme' in PF)applyTheme(PF.theme);window._pushCfg=j.pushCfg||null;try{localStorage.setItem('ck_push',JSON.stringify(window._pushCfg))}catch(_){}localStorage.setItem('ck_tok',TK);localStorage.setItem('ck_u',JSON.stringify(U));showApp();esSSE();go((location.hash||'').slice(1)||PF.landing||'')}catch(e){$('#le').textContent='网络错误：连不上服务（'+(e&&e.message?e.message:'连接被中断')+'），已自动重试仍失败——请稍后再试或确认服务已启动'}}
+ if(!j.ok){$('#le').textContent=j.msg||'登录失败';return}TK=j.token;U=Object.assign({},j.user,{features:j.features||{}});PF=j.prefs||{};kkUseLoad();UiTune.serverPull();UiTune.apply();if(j.uiRefreshSec)URS=j.uiRefreshSec;if('theme' in PF)applyTheme(PF.theme);window._pushCfg=j.pushCfg||null;try{localStorage.setItem('ck_push',JSON.stringify(window._pushCfg))}catch(_){}localStorage.setItem('ck_tok',TK);localStorage.setItem('ck_u',JSON.stringify(U));sessPut();showApp();esSSE();go((location.hash||'').slice(1)||PF.landing||'')}catch(e){$('#le').textContent='网络错误：连不上服务（'+(e&&e.message?e.message:'连接被中断')+'），已自动重试仍失败——请稍后再试或确认服务已启动'}} // ㊵v353 sessPut=本标签私有副本（多开互不牵连）
 function todayStr(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
 function reqJump(s,extra){TM=Object.assign({s:s||'',q:'',mine:0,rush:0,late:0},extra||{});go('reqs')}
 // ===== ㉖ 两端互移：网页侧 新建领料单 / 账本叫车 / 流水作废恢复 =====
@@ -388,7 +390,16 @@ async function newReqGo(btn){ // ㉖v128 框数→件数换算（对齐 PDA requ
 async function webCancel(k,cx,code){if(!confirm(cx?('作废流水 '+code+'？将同步整框消账并允许重新扫码录入'):('恢复流水 '+code+'？将按原货位重登账本')))return;
  try{const j=await api('/api/scanlog/cancel',{method:'POST',body:{k,cx}});T(j.ok?('✅ '+(j.msg||'完成')):('❌ '+(j.msg||'失败')),2);if(j.ok)flowGo()}catch(_){T('操作失败')}} // ㉖⑫ 概览下钻统一入口：全量重置筛选(含搜索词/我的待办/急料/超时/视图)，杜绝"点进去空白"
 function showApp(){UiTune.serverPull();UiTune.apply();document.body.classList.remove('lgmode');if(U&&U.mustChangePw&&!document.getElementById('cpmust')){const d=document.createElement('div');d.id='cpmust';d.style.cssText='background:#fff3e0;border-bottom:2px solid #e65100;color:#bf360c;padding:7px 16px;font-size:13px;font-weight:600';d.innerHTML='⚠ 首次登录：请尽快修改初始密码 —— 点右上「⚙ 偏好」→「修改密码」区；改完此提示消失。';document.getElementById('app').insertBefore(d,document.querySelector('#app header').nextSibling||null);}try{probeSys();setInterval(probeSys,60000)}catch(_){}try{pushCfgSync();setInterval(pushCfgSync,60000)}catch(_){}$('#login').classList.add('hide');$('#app').classList.remove('hide');$('#who').textContent=`${U.name}（${U.role=='admin'?'管理员':U.role=='warehouse'?'仓管员':U.role=='inspector'?'检验员':'物料员'}）`;try{notifPoll();window._notifPollT=setInterval(notifPoll,45000)}catch(_){}shStart();pushHubStart();}
-function out(){localStorage.removeItem('ck_tok');localStorage.removeItem('ck_u');location.reload()}
+function out(){const tk=TK;try{sessionStorage.removeItem('ck_tab_tok');sessionStorage.removeItem('ck_tab_u')}catch(_){}if(localStorage.getItem('ck_tok')===tk){localStorage.removeItem('ck_tok');localStorage.removeItem('ck_u')}try{if(tk)fetch('/api/logout',{method:'POST',headers:{'Content-Type':'application/json','Authorization':'Bearer '+tk},keepalive:true}).catch(()=>{})}catch(_){}location.reload()} // ㊵v353 多开根治：只注销本标签 token（服务端 logout 只删自己）；共享凭证仅当仍是自己那份才清（他人已换登新号则不动）——旧版无条件清共享 ck_tok，一个标签 401/登出会把其他标签一起打回登录页（用户实锤"只能开一个"）
+function logout(){out()} // ㊵v353 补定义：「我的」页退出按钮一直调 logout() 但全文件无此函数（点击报 ReferenceError 根本没退出）——收口到 out() 同一语义
+// ㊵v353 跨标签登录态同步：他标签换新登录→广播新凭证，停在本标签登录页的自动接管免重输；
+// 他标签登出且共享凭证被清→仅本就没有私有会话的标签跟随回登录页（有私有会话的标签不受影响）。
+window.addEventListener('storage',(ev)=>{try{
+ if(ev.key==='ck_tok'){
+  if(!ev.newValue){if(!sessionStorage.getItem('ck_tab_tok')&&TK){TK='';U=null;location.reload()}return}
+  if(ev.newValue!==TK&&!$('#login').classList.contains('hide')){TK=ev.newValue;try{U=JSON.parse(localStorage.getItem('ck_u')||'null')}catch(_){U=null}if(!U)return;api('/api/me').then(j=>{if(!j.ok)return;U=Object.assign({},j.user,{features:j.features||{}});PF=j.prefs||{};sessPut();showApp();esSSE();go((location.hash||'').slice(1)||PF.landing||'')}).catch(()=>{})}
+ }
+}catch(_){}});
 // ===== ㉖v283 系统自愈遮罩（网页端）：崩溃/断网/断电重启期间全屏锁禁操作，服务端 boot 就绪状态机为权威判据 =====
 // 触发三条：①任意业务请求收到 503 selfheal（api() 内 shApply）②每 3 秒探活 /api/health 读 boot ③SSE 断开且探活连续失败。
 // 分级：boot.ready=true 但 RCS 通道断(rcs.down) → 不全锁，改顶部橙条（仅提示 AGV 动作暂停，登记/查询照常）。
@@ -3233,7 +3244,7 @@ async function kkRun(){const q=$('#kki').value.trim().toLowerCase();if(!q){kkEmp
  kkPaint('',note)}
 function kkOpen(){kkUseLoad();$('#kk').classList.remove('hide');$('#kki').value='';$('#kki').focus();kkEmpty()}
 (async()=>{UiTune.load();UiTune.apply();document.documentElement.dataset.theme=localStorage.getItem('ck_th')||'';$('#thb').textContent=document.documentElement.dataset.theme=='dark'?'☀️':'';
- const _ut=new URLSearchParams(location.search).get('t');if(_ut){localStorage.setItem('ck_tok',_ut);TK=_ut;history.replaceState({},'',location.pathname)} // ㉖⑯ PDA内嵌免登录：URL带t=会话token即接管
- if(TK&&U){try{const j=await api('/api/me');if(j.ok){U=Object.assign({},j.user,{features:j.features||{}});PF=j.prefs||{};if(j.uiRefreshSec)URS=j.uiRefreshSec;if('theme' in PF)applyTheme(PF.theme);localStorage.setItem('ck_u',JSON.stringify(U));showApp();esSSE();go((location.hash||'').slice(1)||PF.landing||'');setInterval(()=>{if(TAB=='dash')srDash()},30000);return}}catch(e){}}
+ const _ut=new URLSearchParams(location.search).get('t');if(_ut){localStorage.setItem('ck_tok',_ut);TK=_ut;sessPut();history.replaceState({},'',location.pathname)} // ㉖⑯ PDA内嵌免登录：URL带t=会话token即接管 ㊵v353 接管即固化本标签私有副本
+ if(TK&&U){try{const j=await api('/api/me');if(j.ok){U=Object.assign({},j.user,{features:j.features||{}});PF=j.prefs||{};if(j.uiRefreshSec)URS=j.uiRefreshSec;if('theme' in PF)applyTheme(PF.theme);localStorage.setItem('ck_u',JSON.stringify(U));sessPut();showApp();esSSE();go((location.hash||'').slice(1)||PF.landing||'');setInterval(()=>{if(TAB=='dash')srDash()},30000);return}}catch(e){}} // ㊵v353 sessPut=心跳确认后固化私有副本
  $('#login').classList.remove('hide')})();
 </script></body></html>
