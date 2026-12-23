@@ -16,6 +16,37 @@ void _audioErr(Object e) {
   } catch (_) {}
 }
 
+// ㊵v350 同类原生错误30秒节流留痕：一次原生失败会沿多条异步链重复上报同一错误
+// （12-23 PDA-75948 同秒4条 -38 实锤：事件流/命令回调各报一遍）。首条必记，
+// 30秒内同类只累计数，窗口过后连计数补记一条——现场可见频次，异常明细不再刷屏。
+int _audioErrAt = 0;
+int _audioErrSup = 0;
+void _audioErrThrottled(Object e) {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  if (now - _audioErrAt > 30000) {
+    if (_audioErrSup > 0) {
+      try {
+        LocalLog.op('音频', '30秒内同类原生错误另有$_audioErrSup条（已合并留痕）');
+      } catch (_) {}
+      _audioErrSup = 0;
+    }
+    _audioErrAt = now;
+    _audioErr(e);
+  } else {
+    _audioErrSup++;
+  }
+}
+
+// ㊵v350 丢弃坏播放器：先摘事件流接收者再销毁——dispose 打在原生错误态上自身也可能
+// 再吐一条迟到错误，旧实例若仍挂着置坏接收者会把刚重建的新播放器误标坏，形成
+// 「报错→重建→又标坏」循环（12-23 同秒4连报的另一半根因）。
+void _vpDiscard(AudioPlayer old, StreamSubscription<void>? sub) {
+  try {
+    sub?.cancel(); // 真取消旧订阅（仅再挂监听摘不掉旧接收者），dispose 迟到错误无人再置坏
+  } catch (_) {}
+  unawaited(old.dispose().catchError((Object _) {}));
+}
+
 // ===================== ⑭ 系统通知 + 语音播报 =====================
 // 通知：flutter_local_notifications 高优先级渠道（悬浮横幅/锁屏/息屏可见），
 //       铃声用 res/raw/reminder.wav（可自行替换同名文件，无需改代码）。
@@ -59,7 +90,7 @@ class NotifyService {
     // 插件内部事件流的迟到原生错误在调用点 catchError 接不住——创建即挂接收者，只留痕不逃逸
     p.onPlayerComplete.listen((_) {}, onError: (Object e) {
       _digBroken = true;
-      _audioErr(e);
+      _audioErrThrottled(e); // ㊵v350 节流留痕（同离线路径口径）
     });
     return p;
   }
@@ -455,11 +486,11 @@ class NotifyService {
         File(wav).writeAsBytesSync([...head.buffer.asUint8List(), ...body]);
         await pl.stop().catchError((Object _) {});
         await pl.setReleaseMode(ReleaseMode.stop).catchError((Object e) { // ㉖v335 常驻不释放（旧 release 是 -38 根因）
-          _audioErr(e);
+          _audioErrThrottled(e); // ㊵v350 节流留痕
         });
         unawaited(pl.play(DeviceFileSource(wav)).catchError((Object e) {
           _digBroken = true; // ㊱v342 命令路径的 -38 同样置坏，下次拼播重建
-          _audioErr(e); // 即发即播：迟到原生错误也有接收者
+          _audioErrThrottled(e); // ㊵v350 即发即播：迟到原生错误也有接收者；节流留痕
         }));
       });
       return true; // 即发即播：不await完成事件，UI按钮不再被卡
@@ -752,13 +783,14 @@ class VoicePack {
   static String? _engVoice; // 当前引擎实例对应的音色（音色变化需重建）
   static AudioPlayer _player = _newOfflinePlayer();
   static bool _vpBroken = false; // ㊱v342 离线播放器原生错误态：下次播报先重建（同拼播自愈口径）
+  static StreamSubscription<void>? _vpSub; // ㊵v350 当前实例事件订阅：丢弃重建前真取消
   // ㉖v335 同拼播：插件内部事件流迟到原生错误调用点接不住，创建即挂接收者
   // ㊱v342 错误即置坏：mediaserver 瞬时错误进 Error 态后每条命令皆非法（-38 刷屏），重建才恢复
   static AudioPlayer _newOfflinePlayer() {
     final p = AudioPlayer();
-    p.onPlayerComplete.listen((_) {}, onError: (Object e) {
+    _vpSub = p.onPlayerComplete.listen((_) {}, onError: (Object e) {
       _vpBroken = true;
-      _audioErr(e);
+      _audioErrThrottled(e); // ㊵v350 同错30秒节流：一次原生失败多链路重复上报不再刷屏
     });
     return p;
   }
@@ -961,26 +993,65 @@ class VoicePack {
           .writeAsBytesSync(_pcmToWav16(samples, (_tts.sampleRate as int)));
       // ㉖v327 三步整体入串行队列（与拼播/停止互斥，消重入竞态）；队列内仍保持
       // 「先挂守卫再 await 超时」：timeout 丢弃等待后迟到原生错误仍有 catchError 接收（v312 语义不变）
-      await _audioSerial(() async {
+      // ㊵v350 当条闭环：旧版坏态只「下次播报再重建」，本条 play 照打必失败却按成功返回
+      // →本条无声、下一条还失败（12-23 PDA-75948 同秒4条 -38 实锤）。改为队内失败即重建
+      // 重试一次；仍失败返回 false 交上层数字拼播兜底——本条必有声，错误不再逐条刷屏。
+      final okPlay = await _audioSerial(() async {
         // ㊱v342 原生错误态先重建（同拼播）：Error 态一切命令皆非法，重建是唯一可靠恢复
         if (_vpBroken) {
           final old = _player;
+          final oldSub = _vpSub;
           _vpBroken = false;
           _player = _newOfflinePlayer();
-          unawaited(old.dispose().catchError((Object _) {}));
+          _vpDiscard(old, oldSub); // ㊵v350 先摘监听再销毁：dispose 的迟到错误不再误标坏新实例
         }
         await _player.stop().catchError((Object _) {}); // ㉖v312 已释放播放器的 stop 报 -38 不中断本次播报
         await _player.setReleaseMode(ReleaseMode.stop).catchError((Object e) {
-          _audioErr(e);
+          _audioErrThrottled(e); // ㊵v350 节流留痕
         });
         // 只等「发起播放」本身（3秒兜底防卡死），不等播完：播完事件在本机不可靠
         final pf = _player.play(DeviceFileSource(wav));
         pf.catchError((Object e) {
           _vpBroken = true; // ㊱v342 命令路径错误同样置坏，下次重建
-          _audioErr(e);
+          _audioErrThrottled(e); // ㊵v350 守卫先挂（v312 语义不变）；留痕节流
         });
-        await pf.timeout(const Duration(seconds: 3), onTimeout: () {});
+        var ok = true;
+        try {
+          await pf.timeout(const Duration(seconds: 3));
+        } on TimeoutException {
+          // ㊵v350 超时≠失败：本机完成事件不可靠（v308 实锤），play 可能在放只是事件不来
+          // ——保持旧语义按成功返回，不重建不叠数字音；真错误才走下方重建重试
+        } catch (_) {
+          ok = false; // play 被原生拒绝（-38 等真错误）：重建重试
+        }
+        if (ok) return true;
+        // ㊵v350 即时重建重试一次：原生 Error 态丢弃重建后当场重播，不等下一条
+        final old = _player;
+        final oldSub = _vpSub;
+        _vpBroken = false;
+        _player = _newOfflinePlayer();
+        _vpDiscard(old, oldSub);
+        await _player.setReleaseMode(ReleaseMode.stop).catchError((Object _) {});
+        final pf2 = _player.play(DeviceFileSource(wav));
+        pf2.catchError((Object e) {
+          _vpBroken = true;
+          _audioErrThrottled(e);
+        });
+        try {
+          await pf2.timeout(const Duration(seconds: 3));
+          return true;
+        } on TimeoutException {
+          return true; // 同上：超时不算失败，可能在放只是事件不来
+        } catch (_) {
+          return false; // 重建仍失败：本条交数字拼播兜底，不再按成功返回无声
+        }
       });
+      if (!okPlay) {
+        try {
+          sent?.deleteSync();
+        } catch (_) {} // 未出声：撤哨兵，交上层数字拼播
+        return false;
+      }
       started = true;
       try {
         sent?.deleteSync();
@@ -1007,7 +1078,8 @@ class VoicePack {
       //   否则已释放播放器报 -38 时错误无人接收，逃逸成「未捕获」上报（12-03 实锤第二条路径）
       // ㉖v327 入串行队列：停止不得与在途 play 交错（交错即原生非法态 -38）
       unawaited(_audioSerial(() => _player.stop()).catchError((Object e) {
-        _audioErr(e);
+        _vpBroken = true; // ㊵v350 stop 打在错误态=原生已坏，置坏下次播报干净重建
+        _audioErrThrottled(e);
       }));
     } catch (_) {}
   }
