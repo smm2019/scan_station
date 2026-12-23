@@ -7073,8 +7073,8 @@ return send(res, 200, {
         const blocked = new Set();
         if (tr.ok) { try { const t = typeof tr.data === 'string' ? JSON.parse(tr.data) : (tr.data || {}); for (const z of (((t.zoneLocks || {}).zoneList) || [])) for (const x of (z.blockedCars || [])) blocked.add(Number(x)); } catch (_) {} }
         const _runByCar = {}; for (const t of db.rcsRun || []) { const _cd = Number(t.car); if (_cd && !_runByCar[_cd]) _runByCar[_cd] = t; } // ㉖v280 车辆页细态数据源（与地图端点同源同函数）
-        const cars = a.ok ? parse(a).map((c) => { const s = site[c.agvId] || {}; const _al = (db.rcsCarAlarm || {})[c.agvId]; return { id: c.agvId, name: c.carName || ('AGV' + c.agvId), ip: String(c.carIp || ''), online: c.communicationBreak !== true && c.enable === 1, state: c.carState, auto: c.autoMode === true, model: c.carModel || '-', fork: Number(c.forkHeight) || 0, power: Number(c.power) || 0, lowPower: c.lowPower === true, speed: Number(c.speed) || 0, x: c.x, y: c.y, site: s.currentSite != null ? String(s.currentSite) : (c.currentSite != null ? String(c.currentSite) : ''), task: String(s.executeTaskNo || c.executeTaskNo || ''), locks: (c.routeLockLands || []).slice(0, 16), emerg: c.emergencyButton === true, mstop: c.manualStop === true, charging: c.charging === true, full: c.fullCharged === true, lock: c.lock === true, err: String(c.errorMessage || ''), blocked: blocked.has(Number(c.agvId)), stx: carPhaseTxt(c, _runByCar[Number(c.agvId)], blocked.has(Number(c.agvId)), _al ? String(_al.fp || '') : ''), alarm: _al ? String(_al.fp || '').slice(0, 46) : '' }; }) : []; // ㉖v280 stx=细态（取货/放架/返航待命…）；㉖v92 活动告警随车辆下发（与地图/车辆页统一口径）
-        return send(res, 200, { ok: a.ok, err: a.ok ? '' : a.msg, cars, stale: _staleAt < Date.now() - 1, staleAt: new Date(_staleAt).toISOString(), at: new Date().toISOString() }); // ㉖v108 故障陈旧兜底标记
+        const cars = a.ok ? parse(a).map((c) => { const s = site[c.agvId] || {}; const _al = (db.rcsCarAlarm || {})[c.agvId]; return { id: c.agvId, name: c.carName || ('AGV' + c.agvId), ip: String(c.carIp || ''), en: c.enable === 1, online: c.communicationBreak !== true && c.enable === 1, state: c.carState, auto: c.autoMode === true, model: c.carModel || '-', fork: Number(c.forkHeight) || 0, power: Number(c.power) || 0, lowPower: c.lowPower === true, speed: Number(c.speed) || 0, x: c.x, y: c.y, site: s.currentSite != null ? String(s.currentSite) : (c.currentSite != null ? String(c.currentSite) : ''), task: String(s.executeTaskNo || c.executeTaskNo || ''), locks: (c.routeLockLands || []).slice(0, 16), emerg: c.emergencyButton === true, mstop: c.manualStop === true, charging: c.charging === true, full: c.fullCharged === true, lock: c.lock === true, err: String(c.errorMessage || ''), blocked: blocked.has(Number(c.agvId)), stx: carPhaseTxt(c, _runByCar[Number(c.agvId)], blocked.has(Number(c.agvId)), _al ? String(_al.fp || '') : ''), alarm: _al ? String(_al.fp || '').slice(0, 46) : '' }; }) : []; // ㉖v280 stx=细态（取货/放架/返航待命…）；㉖v92 活动告警随车辆下发（与地图/车辆页统一口径）
+        return send(res, 200, { ok: a.ok, err: a.ok ? '' : a.msg, cars, stale: _staleAt < Date.now() - 1, staleAt: new Date(_staleAt).toISOString(), at: new Date().toISOString() }); // ㉖v108 故障陈旧兜底标记；㊵v352 cars 增 en=启用态（禁用后 online=false 需区分「已禁用」与真离线，前端据此切换禁用/启用按钮）
       }
       if (req.method === 'GET' && p === '/api/rcs/traffic') { // 交管：拦停车辆+点位占用+交管区配置
         // ㉖v108 韧性改造：并行 + 缓存（同 cars 端点，旧串行最坏 2×8s=16s）
@@ -7130,10 +7130,34 @@ return send(res, 200, {
         if (!canFeature(u, 'agv_control')) return send(res, 403, { ok: false, msg: '当前角色未开通「AGV车辆控制」权限' });
         const b = await readBody(req);
         const act = String(b.action || ''), ip = String(b.ip || '').trim();
-        if (!ip) return send(res, 400, { ok: false, msg: '缺少车辆IP' });
+        const _idAct = act === 'disable' || act === 'enable' || act === 'clearSite'; // ㊵v352 新三动作按 agvId 定位，ip 仅留痕可选
+        if (!ip && !(_idAct && b.id != null && b.id !== '')) return send(res, 400, { ok: false, msg: _idAct ? '缺少车辆编号' : '缺少车辆IP' });
         // ㉖v280 重定位：RCS 端点实测=PUT /agv/relocationAgv?ip=（假IP报"车辆信息不存在"=路由真实存在，参数只需ip）。
         // 用途：车"位置飘了"（推了货/被人挪动，RCS 还按旧坐标找它）时，命令车自报家新坐标。无货时做，安全。
         const P = { charge: '/agv/carToCharge', standby: '/agv/carToStandby', reset: '/agv/resetCar', stop: '/agv/stopAgv', start: '/agv/startAgv', reloc: '/agv/relocationAgv' };
+        // ㊵v352 禁用/启用/清除车辆站点：三动作以 agvId 定位（非 ip），端点形态照抄 RCS 原生调试页实测——
+        // 禁用/启用=POST /uds/car/enableCar multipart{agvId,enable:0|1}（假id实测回"操作成功"=RCS不校验存在性，须服务端先核真车）；
+        // 清站点=PUT /agv/cleanDisconnectCarSite?agvId=（RCS 自身校验车辆存在，执行中拦截由前端+服务端双保险）。
+        if (act === 'disable' || act === 'enable' || act === 'clearSite') {
+          const id = Number(b.id);
+          if (!Number.isInteger(id) || id <= 0) return send(res, 400, { ok: false, msg: '缺少车辆编号' });
+          let rr;
+          if (act === 'clearSite') {
+            const st = await rcsReq2('/agv/debug/getCarListForStatus'); // 原生页同款前置：执行任务中禁清（防清掉在跑车的定位）
+            let arr = st && st.data; try { if (typeof arr === 'string') arr = JSON.parse(arr); } catch (_) { arr = []; }
+            const me = Array.isArray(arr) ? arr.find((x) => Number(x.agvId) === id) : null;
+            if (!me) return send(res, 200, { ok: false, msg: '车辆 ' + id + ' 不在RCS车辆列表' });
+            if (me.executeTaskNo) return send(res, 200, { ok: false, msg: '当前车辆正在执行任务，无法清除站点!' });
+            rr = await rcsReq2('/agv/cleanDisconnectCarSite?agvId=' + id, 'PUT');
+          } else {
+            const cl = await rcsReq2('/uds/car/getCarInfoList'); // enableCar 对不存在 id 也回成功——先核真车防假成功
+            let arr = cl && cl.data; try { if (typeof arr === 'string') arr = JSON.parse(arr); } catch (_) { arr = []; }
+            if (!Array.isArray(arr) || !arr.some((x) => Number(x.agvId) === id)) return send(res, 200, { ok: false, msg: '车辆 ' + id + ' 不在RCS车辆列表' });
+            rr = await rcsReq2('/uds/car/enableCar', 'POST', null, rcsForm({ agvId: String(id), enable: act === 'enable' ? '1' : '0' }));
+          }
+          pushOps(u, 'RCS车辆操作', ip || ('AGV' + id), act + (rr.ok ? ' ✅' : ' ❌' + rr.msg));
+          return send(res, 200, rr);
+        }
         const path = P[act]; if (!path) return send(res, 400, { ok: false, msg: '未知操作' });
         const r = await rcsReq2(path + '?ip=' + encodeURIComponent(ip), 'PUT');
         pushOps(u, 'RCS车辆操作', ip, act + (r.ok ? ' ✅' : ' ❌' + r.msg));
@@ -11988,18 +12012,30 @@ function apkInnerVer(file) {
 // ================= RCS(哈工库讯AGV) 轮询：站台状态 + 到站催扫 =================
 // 配置在PDA「AGV调度系统设置」保存后由App同步过来；60秒拉一次任务表。
 // 站台规则（用户确认的业务口径）：出库任务(起点=货架位非CK、终点=CK站台)完成→站台"有货"，直到该框扫码出库/人工清台；入库任务(起点=CK、终点=货架)完成→站台"空闲"。
-function rcsReq(path, method = 'GET', token = '') {
+function rcsReq(path, method = 'GET', token = '', formBody = null) { // ㊵v352 第4参=multipart 已组包体（禁用/启用 FormData 形态）；旧调用不传=行为不变
   return new Promise((resolve) => {
     try {
       const cfg = db.rcsConfig || {};
       const [host, port] = String(cfg.host || '').split(':');
       if (!host) return resolve(null);
-      const req = http.request({ host, port: parseInt(port || '80'), path, method, timeout: 8000, headers: token ? { token } : {} },
+      const hd = token ? { token } : {};
+      if (formBody) { hd['Content-Type'] = formBody.ctype; hd['Content-Length'] = Buffer.byteLength(formBody.body); }
+      const req = http.request({ host, port: parseInt(port || '80'), path, method, timeout: 8000, headers: hd },
         (res) => { let s = ''; res.on('data', (c) => s += c); res.on('end', () => { try { resolve(JSON.parse(s)); } catch (_) { resolve(null); } }); });
       req.on('error', () => resolve(null)); req.on('timeout', () => { req.destroy(); resolve(null); });
+      if (formBody) req.write(formBody.body);
       req.end();
     } catch (_) { resolve(null); }
   });
+}
+// ㊵v352 multipart/form-data 组包（RCS 原生调试页禁用/启用按钮就是 FormData{agvId,enable} POST，
+// 探针实测 query/JSON 形态恒 500，唯 FormData 通；boundary 随机防串包）
+function rcsForm(fields) {
+  const bd = '----wmas' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  let s = '';
+  for (const [k, v] of Object.entries(fields)) s += '--' + bd + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n';
+  s += '--' + bd + '--\r\n';
+  return { body: s, ctype: 'multipart/form-data; boundary=' + bd };
 }
 async function rcsLogin() {
   // ㉖v161 让位期内不自动登录（AGV(RCS) 与 WMAS 同为"后登录者踢前者"单账号会话）：一处收口，
@@ -12019,10 +12055,10 @@ async function rcsLogin() {
   });
 }
 // ㉖ 指挥舱 RCS 读写通道：token 失效自动重登重试一次；plain=DELETE 裸文本 body（置顶/删除任务与门户同款形态）
-async function rcsReq2(path, method = 'GET', plainBody = null) {
+async function rcsReq2(path, method = 'GET', plainBody = null, formBody = null) { // ㊵v352 第4参=multipart 组包体透传（rcsForm 产物）
   if (!db.rcsConfig || !db.rcsConfig.host) return { ok: false, msg: 'RCS 未配置（控制后台→RCS连接）' };
   const getTk = async () => ((db.rcsToken && Date.now() < (db.rcsTokenExp || 0)) ? db.rcsToken : await rcsLogin());
-  const call = async () => { const tk = await getTk(); if (!tk) return null; return rcsReq(path, method, tk) || { code: -1, msg: 'RCS无响应' }; };
+  const call = async () => { const tk = await getTk(); if (!tk) return null; return rcsReq(path, method, tk, formBody) || { code: -1, msg: 'RCS无响应' }; };
   let r = await call();
   if (!r) return { ok: false, msg: 'RCS 登录失败或无响应' };
   const authBad = r.code !== 0 && /未登录|过期|token|Token/.test(String(r.msg || ''));

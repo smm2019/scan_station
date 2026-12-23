@@ -2737,9 +2737,9 @@ async function loadCars(){let j;try{j=await api('/api/rcs/cars')}catch(_){$('#ag
  // 排序：异常/急停/被交管/故障 → 执行中 → 空闲/充电 → 离线；同级按名称
  const rank=(c)=>(!c.online?3:((c.emerg||c.mstop||c.blocked||c.state=='error')?0:(c.task?1:2)));
  cars.sort((a,b)=>rank(a)-rank(b)||String(a.name).localeCompare(String(b.name)));
- const btn=(act,ip,name,tx,cls)=>canCtl?`<button class="pill ${cls}" style="padding:2px 8px;font-size:11px" onclick="rCarAct('${act}','${_esc(ip)}','${_esc(name)}')">${tx}</button>`:'';
+ const btn=(act,ip,name,tx,cls,id)=>canCtl?`<button class="pill ${cls}" style="padding:2px 8px;font-size:11px" onclick="rCarAct('${act}','${_esc(ip)}','${_esc(name)}',${id==null?'null':Number(id)})">${tx}</button>`:''; // ㊵v352 第6参=车辆编号（禁用/启用/清站点按 agvId 定位；旧六键不传=null 行为不变）
  const stCol=(c)=>c.emerg||c.mstop?'#e53935':(c.blocked?'#ff6d00':(!c.online?'#b0bec5':((c.charging&&!c.full)?'#f9a825':(c.task?'#29b6f6':'#66bb6a'))));
- const stTxt=(c)=>c.stx||(c.emerg?'急停':(c.mstop?'人工停':(c.blocked?'被交管':(!c.online?'离线':(c.alarm?'告警':((c.charging&&!c.full)?'充电':(c.task?'执行中':((({pause:'暂停',error:'故障'})[c.state])||'空闲')))))))); // ㉖v280 优先服务器stx细态（去取货/去放架/返航待命…）；㉖v92 与地图同口径：活动告警优先于执行中
+ const stTxt=(c)=>c.en===false?'已禁用':(c.stx||(c.emerg?'急停':(c.mstop?'人工停':(c.blocked?'被交管':(!c.online?'离线':(c.alarm?'告警':((c.charging&&!c.full)?'充电':(c.task?'执行中':((({pause:'暂停',error:'故障'})[c.state])||'空闲'))))))))); // ㉖v280 优先服务器stx细态（去取货/去放架/返航待命…）；㉖v92 与地图同口径：活动告警优先于执行中；㊵v352 禁用态最优先（区别真离线，en 缺省=旧服务无此字段不显示）
  $('#agvbody').innerHTML=`<div class="card" style="margin-bottom:10px"><div class="row" style="align-items:center"><b style="font-size:13px">🚗 车辆</b><span class="tag t-d" style="font-size:11.5px">${on}/${cars.length} 在线</span><span class="tag t-a" style="font-size:11.5px">${runN} 执行中</span><span class="tag t-d" style="font-size:11.5px">${idle} 空闲</span>${jam?`<span class="tag t-p" style="font-size:11.5px">${jam} 被交管</span>`:''}<span class="sp"></span><span style="font-size:11px;color:var(--sub)">${new Date(j.at).toLocaleTimeString('zh-CN',{hour12:false})} ${RFTXT()} · 操作与 PDA·AGV·车辆 同款（经服务器代理）</span><button class="pill" style="padding:2px 10px;font-size:11px" onclick="loadCars()">⟳ 刷新</button></div></div>
 <div style="display:flex;flex-wrap:wrap;gap:10px">${cars.map(c=>{
  const pw=c.power>50?'#2e7d32':c.power>25?'#e65100':'#c62828';
@@ -2756,14 +2756,17 @@ async function loadCars(){let j;try{j=await api('/api/rcs/cars')}catch(_){$('#ag
  <span style="color:var(--sub)">速度</span><span>${(c.speed||0).toFixed(2)} m/s · 货叉 ${(c.fork||0).toFixed(2)} m</span></div>
  ${c.err?`<div style="font-size:11px;color:var(--bad);margin-top:4px">⚠ ${_esc(c.err)}</div>`:''}
  ${c.locks&&c.locks.length?`<div style="font-size:10px;color:var(--sub);margin-top:3px" title="${_esc(c.locks.join(', '))}">锁定资源：${c.locks.length} 个 · ${_esc(c.locks.slice(0,4).join(', '))}${c.locks.length>4?'…':''}</div>`:''}
- ${canCtl?`<div class="row" style="gap:5px;margin-top:8px;flex-wrap:wrap">${btn('charge',c.ip,c.name,'⚡充电','g')}${btn('standby',c.ip,c.name,'⌂待命','')}${btn('reset',c.ip,c.name,'✖清任务','r')}${btn('stop',c.ip,c.name,'⛔急停','r')}${btn('start',c.ip,c.name,'▶启动','g')}${btn('reloc',c.ip,c.name,'🎯重定位','q')}</div>`:''}
+ ${canCtl?`<div class="row" style="gap:5px;margin-top:8px;flex-wrap:wrap">${c.en===false?`${btn('enable',c.ip,c.name,'✔启用','g',c.id)}${btn('clearSite',c.ip,c.name,'🧹清站点','q',c.id)}`:`${btn('disable',c.ip,c.name,'⊘禁用','r',c.id)}${btn('clearSite',c.ip,c.name,'🧹清站点','q',c.id)}${btn('charge',c.ip,c.name,'⚡充电','g')}${btn('standby',c.ip,c.name,'⌂待命','')}${btn('reset',c.ip,c.name,'✖清任务','r')}${btn('stop',c.ip,c.name,'⛔急停','r')}${btn('start',c.ip,c.name,'▶启动','g')}${btn('reloc',c.ip,c.name,'🎯重定位','q')}`}</div>`:''}
  </div></div>`}).join('')}</div>`;
  clearInterval(window._carT);window._carT=setInterval(()=>{if(AGVTAB==='car')srCars()},RFT())}
-async function rCarAct(act,ip,name){const L={charge:'去充电',standby:'回待命',reset:'清除任务',stop:'急停',start:'启动',reloc:'重定位'}[act]||act;
+async function rCarAct(act,ip,name,id){const L={charge:'去充电',standby:'回待命',reset:'清除任务',stop:'急停',start:'启动',reloc:'重定位',disable:'禁用',enable:'启用',clearSite:'清除车辆站点'}[act]||act; // ㊵v352 第4参=车辆编号（新三动作按 agvId；旧六键调用不传=undefined 不影响）
  if(act=='reloc'&&!confirm('🎯 对 '+name+' 下发【重定位】？\n\n用途：地图上的车位置和实车对不上（被推走/人工挪动，系统还按旧坐标找它）时，让车重新自报位置。\n\n注意：请确认实车当前【没叉着货】再执行；车会短暂自检，不影响已下发任务的队列。'))return;
  if(act=='stop'&&!confirm('⛔ 对 '+name+' 下发【急停】？\n\n车辆立即停车，需现场人工确认安全后再点【启动】恢复。载货途中急停可能溜车！'))return;
  if(act=='reset'&&!confirm('✖ 对 '+name+' 【清除任务】？\n\n该车当前任务被清空，车会原地等待（货若已叉起会停在半路，需人工处置）。'))return;
- try{const j=await api('/api/rcs/carAct',{method:'POST',body:{action:act,ip}});T(j.ok?('✅ '+name+' '+L+' 已下发'):('❌ '+(j.msg||'失败')));loadCars()}catch(_){T(L+'请求失败')}}
+ if(act=='disable'&&!confirm('⊘ 禁用 '+name+' ？\n\n禁用后该车不再接收任何任务（正在执行的任务不受影响，跑完为止）。\n恢复：点【启用】。'))return;
+ if(act=='enable'&&!confirm('✔ 启用 '+name+' ？\n\n启用后该车恢复接收任务。请确认车辆现场状态正常（无告警、电量充足、位置正确）。'))return;
+ if(act=='clearSite'&&!confirm('🧹 对 '+name+' 【清除车辆站点】？\n\n用途：车辆丢失定位（图标严重漂出路线），其它车无法判断它的位置、任务受影响时，清掉它的站点记录。\n\n⚠️ 手册要求：仅在车辆【已关机】时清除；车没关机请先现场【重定位】，不要清站点！\n执行中的车辆无法清除（RCS 会拒绝）。'))return;
+ try{const j=await api('/api/rcs/carAct',{method:'POST',body:{action:act,ip,id:id==null?undefined:id}});T(j.ok?('✅ '+name+' '+L+' 已下发'):('❌ '+(j.msg||'失败')));loadCars()}catch(_){T(L+'请求失败')}}
 // ===== ㉖ 指挥舱·交管页（糅合 PDA AGV 交管签：拦停车辆+点位占用+交管区+解除交管） =====
 async function loadTraf(){let j;try{j=await api('/api/rcs/traffic')}catch(_){$('#agvbody').innerHTML='<div class="card" style="color:var(--warn)">交管数据加载失败　<button class="pill" onclick="loadTraf()">重试</button></div>';return}
  if(!j.ok){$('#agvbody').innerHTML='<div class="card" style="color:var(--warn)">RCS 未连接：'+_esc(j.msg||'')+'</div>';return}
