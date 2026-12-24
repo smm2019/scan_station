@@ -26,13 +26,17 @@ T('H5 showApp 启用代理并恢复页签清单', src.includes("if(!_mainReal){_
 T('H6 ptGo 前重过页面权限（收紧即时生效）', src.includes("if(k!=='me'&&!pageOk(k)){ptClose(k);T('⛔ 无权访问该页面，请联系管理员开通');return}"), '');
 T('H7 概览钉住不可关', src.includes("function ptClose(k){if(k==='dash')return"), '');
 T('H8 页签清单落 sessionStorage（每标签独立）', src.includes("sessionStorage.setItem('ck_ptabs',JSON.stringify(PT.list))"), '');
-T('H9 $ 代理只劫持 #main，其余选择器原样', src.includes("window.$=(s)=>s==='#main'?new Proxy(m,{get,set}):document.querySelector(s)"), '');
+T('H9 $ 代理只劫持 #main，其余选择器原样', src.includes("window.$=(s)=>{if(s!=='#main')return document.querySelector(s);const pr=new Proxy(m,{get,set});pr._ptV=PT.views[PT.cur]||null;return pr}"), ''); // ㊵v359b 改为调用时绑定容器（v354旧三元式已废，语义不变：只劫持#main）
 T('H10 静默刷新滚动枚举直连当前页容器（不走代理）', src.includes("if(typeof PT!=='undefined'&&PT&&PT.views&&PT.cur)r=PT.views[PT.cur]||null"), '');
 T('H11 renderNav 联动页签栏重绘', src.includes("if (typeof ptRender === 'function') ptRender()"), '');
 // v353 会话锚不被破坏
 T('H12 v353 每标签会话锚仍在', src.includes("let TK=sessionStorage.getItem('ck_tab_tok')||localStorage.getItem('ck_tok')") && src.includes('function logout(){out()}'), '');
 // perm_v321 H5 守卫锚不被破坏
 T('H13 v321 go() 页面守卫锚仍在', src.includes("if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');"), '');
+// ===== ㊵v359b 异步渲染串页修复锚（pgParts先await再写#main，切页后晚到写入曾落进别页签）=====
+T('H14 v359b 代理调用时绑定容器（getter/setter 认 t._ptV）', src.includes('const v=t._ptV||PT.views[PT.cur]') && src.includes('pr._ptV=PT.views[PT.cur]||null;return pr'), '');
+T('H15 v359b ptShow 只挂当前页、隐藏页摘出文档', src.includes("if(x===k){v.style.display='';if(!v.parentNode&&_mainReal)_mainReal.appendChild(v)}else{v.style.display='none';if(v.parentNode)v.remove()}"), '');
+T('H16 v359b ptEnsure 新建容器只登记不挂载', src.includes("d.style.display='none';PT.views[k]=d;") && !src.includes("d.style.display='none';_mainReal.appendChild(d);PT.views[k]=d;"), '');
 
 // ===== V 沙箱行为：抽 PT 段真实代码执行 =====
 const i0 = src.indexOf('let PT={');
@@ -41,9 +45,9 @@ if (i0 < 0 || i1 < 0 || i1 <= i0) { T('V0 PT 段抽取', false, 'i0=' + i0 + ' i
 else {
   const seg = src.slice(i0, i1);
   // 最小 DOM mock：元素=普通对象+children；document.querySelector 按 id 找
-  const mkEl = (id) => ({ id, innerHTML: '', className: '', style: {}, dataset: {}, children: [], _removed: false,
+  const mkEl = (id) => ({ id, innerHTML: '', className: '', style: {}, dataset: {}, children: [], _removed: false, parentNode: null, // ㊵v359b 新 ptShow/ptEnsure 判 parentNode，mock 须自带（旧 appendChild 会补上，未挂载时须为 null）
     appendChild(c) { this.children.push(c); c.parentNode = this; return c; },
-    remove() { this._removed = true; if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); },
+    remove() { this._removed = true; if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); this.parentNode = null; }, // 真实DOM remove()会清parentNode，mock同语义
     querySelector() { return null; }, querySelectorAll() { return []; },
     classList: { _s: new Set(), contains(c) { return this._s.has(c); }, add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); } } });
   const els = { main: mkEl('main'), ptabs: mkEl('ptabs'), app: mkEl('app') };
@@ -139,6 +143,20 @@ else {
     T('V19 ptHash 改地址并计回声数（供监听核销晚到回放）', ctx.location.hash === '#reqs' && X.getHashN() === hn0 + 1, 'hash=' + ctx.location.hash + ' n=' + X.getHashN());
     X.ptHash('reqs');
     T('V20 同值改地址不重复计数', X.getHashN() === hn0 + 1, 'n=' + X.getHashN());
+
+    // ===== ㊵v359b 异步渲染串页修复：代理调用时绑定容器 + 隐藏页摘出文档 =====
+    X.ptEnsure('parts'); X.ptShow('parts'); ctx.TAB = 'parts';
+    const late = ctx.$('#main'); // pgParts 式：先拿代理再 await，取数期间用户切走
+    X.ptGo('dash');
+    late.innerHTML = '<b>parts-late-render</b>';
+    T('V21 ★晚到渲染写回发起页容器（不串进当前页）', X.ptView('parts').innerHTML === '<b>parts-late-render</b>' && X.ptView('dash').innerHTML !== '<b>parts-late-render</b>', 'parts=' + X.ptView('parts').innerHTML.slice(0, 30) + ' dash=' + X.ptView('dash').innerHTML.slice(0, 30));
+    X.ptGo('parts'); // 此刻 parts 为当前页，取代理后切走——模拟 ppSearch 式晚到读取
+    const lateGet = ctx.$('#main');
+    X.ptGo('dash');
+    T('V22 ★晚到读取也绑定发起页（innerHTML/getter 同源）', lateGet.innerHTML === '<b>parts-late-render</b>', 'got=' + String(lateGet.innerHTML).slice(0, 30));
+    T('V23 ★隐藏页已摘出文档树（全局id查找不会串页）', !X.ptView('parts').parentNode && !!X.ptView('dash').parentNode, '');
+    X.ptGo('parts');
+    T('V24 切回挂回文档且现场原样', !!X.ptView('parts').parentNode && X.ptView('parts').innerHTML === '<b>parts-late-render</b>' && !X.ptView('dash').parentNode, '');
   } catch (e) {
     T('V0 PT 段沙箱执行成功', false, e && e.message);
   }
