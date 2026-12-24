@@ -638,7 +638,10 @@ class AuthApi {
   // ㉖v198 rs=1 重新上架模式：人工把地面框搬到 CK 站台后由 AGV 重新上货架，服务器豁免"已在库"拦
   // （仅限账本行全在地面 NB03 存储格的框，货架行/来料区行照拦——不是万能绕过口）
   static Future<Map> labelCheck(String c,
-          {bool recv = false, bool ret = false, bool reShelf = false}) async =>
+          {bool recv = false,
+          bool ret = false,
+          bool reShelf = false,
+          int timeoutSec = 10}) async => // ㊵v360b 补试可调超时（首查10s/补试6s）
       _req(
           "GET",
           "/api/label/check?c=" +
@@ -646,7 +649,8 @@ class AuthApi {
               (recv ? "&recv=1" : "") +
               (ret ? "&ret=1" : "") +
               (reShelf ? "&rs=1" : ""),
-          token: await AuthStore.token());
+          token: await AuthStore.token(),
+          timeoutSec: timeoutSec);
   // ㉖v151 出库扫码预检（直调页专用）：服务端早已备好该闸（无流水无账本=来源不明 block），但此前只有网页
   // 一处调用，PDA 直调从未接——导致"一楼没扫直接直调出库"在车间实际路径上零提示、事后无痕
   static Future<Map> outboundScanCheck(String c) async =>

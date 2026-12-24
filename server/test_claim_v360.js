@@ -126,6 +126,11 @@ if (process.platform === "win32") {
     const dart = fs.readFileSync(path.join(__dirname, "..", "lib", "main.dart"), "utf8");
     chkT("F6 PDA 弹窗实况行（料已在站台）", dart.includes('料已在站台 ${cl["stn"]}，可直接去发料'));
     chkT("F7 归属窗先于防重链（v360：删blockIn门槛，claim在即弹）", dart.includes("final go = await _showClaimDialog(") && /r\["claim"\] is Map\) \{ \/\/ ㊵v360/.test(dart) && !/r\["blockIn"\] != true &&\s*\n\s*r\["claim"\] is Map/.test(dart));
+    // ㊵v360b 预检网络异常静默旁路根治（12-24 首扫没弹的另一半根因：预检超时→离线降级→提醒丢失零提示）
+    chkT("F8 预检net异常先补试一次（6s，只读幂等）", /if \(r\["net"\] == true\) \{\s*\n\s*\/\/ ㊵v360b/.test(dart) && dart.includes("recv: recv, ret: ret, reShelf: reShelf, timeoutSec: 6"));
+    chkT("F9 离线放行不再静默（明示未核验+本机留痕）", dart.includes('LocalLog.op("预检离线降级"') && dart.includes("归属提醒本次未核验"));
+    const auth = fs.readFileSync(path.join(__dirname, "..", "lib", "app_auth.dart"), "utf8");
+    chkT("F10 labelCheck 封装支持补试超时参数", /int timeoutSec = 10\}\) async =>/.test(auth) && /token: await AuthStore\.token\(\),\s*\n\s*timeoutSec: timeoutSec\);/.test(auth));
 
     // ===== H 生产库零污染 =====
     const prodTxt = fs.readFileSync(path.join(SRC, "db.json"), "utf8");

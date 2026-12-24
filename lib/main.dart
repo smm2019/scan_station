@@ -2560,8 +2560,15 @@ class _MainPageState extends State<MainPage>
 
   Future<bool> _globalDupCheck(String code,
       {bool recv = false, bool ret = false, bool reShelf = false}) async {
-    final r =
+    var r =
         await AuthApi.labelCheck(code, recv: recv, ret: ret, reShelf: reShelf);
+    if (r["net"] == true) {
+      // ㊵v360b 预检网络异常先补试一次（6s）：12-24 N26L240120 实锤——首扫时服务端已算出
+      // 「蒋波在等这框」，但预检超时走离线降级，归属提醒被整个丢掉且零提示，框照常上架。
+      // label/check 是只读幂等查询，补试无副作用；瞬时抖动/服务端落盘阻塞大多一次补试即恢复。
+      r = await AuthApi.labelCheck(code,
+          recv: recv, ret: ret, reShelf: reShelf, timeoutSec: 6);
+    }
     if (r["net"] == true) {
       // 断网/服务不可达：降级查本机全部批次（未作废）
       final any = await _isar.scanRecords
@@ -2576,6 +2583,17 @@ class _MainPageState extends State<MainPage>
                   "⚠ 离线模式：标签 $code 本机已录入过（批次 ${any.batchId}），已拦截；联网后以服务器全局查为准"),
               backgroundColor: Colors.orange));
         return true;
+      }
+      // ㊵v360b 离线放行不再静默：归属提醒（这框是谁领的料）只有服务端能算，本机查不到≠没有。
+      // 明示「未核验」+本机留痕+语音短句，仓管知情后可自行决定要不要先查领料单，不再无声上架。
+      LocalLog.op("预检离线降级", "$code 补试仍失败，归属提醒未核验，按本机查重放行");
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text(
+                "⚠ 服务器预检未响应（已补试）：本框按本机查重放行，「是谁领的料」归属提醒本次未核验，请留意领料单"),
+            backgroundColor: Colors.orange,
+            duration: Duration(seconds: 6)));
+        unawaited(NotifyService.speak("预检未响应，归属提醒未核验"));
       }
       return false;
     }
