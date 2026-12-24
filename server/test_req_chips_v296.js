@@ -82,7 +82,7 @@ TT('A8 四终态合并arch', dart.includes('case "arch":') && dart.includes('["d
 TT('A9 全状态遍历渲染已移除', !dart.includes('for (final e in _stNames.entries)') && !dart.includes('_stNames'));
 TT('A10 进度函数在位且挂卡片', dart.includes('String? reqIssueProgress(Map r)') && dart.includes('final progTxt = reqIssueProgress(r);') && dart.includes('if (progTxt != null)'));
 TT('A11 旧格式0件冒充防护在位', dart.includes('if (!hasQty) return "🔧 已扫 $boxes 框";'));
-TT('A12 版本升档 264（12-24 v351-v354 采集归属口径对齐+车辆禁用/清站点+多标签会话+页内多页签随 264 出包；含 v350；须高于现场已装262/261/260/259/258/257/256/254/253/252/250）', fs.readFileSync(path.join(__dirname, '..', 'pubspec.yaml'), 'utf8').includes('version: 1.0.0+264'));
+TT('A12 版本升档 265（12-24 v355-v359c 发料历史档案+语音字母谐音与急货提醒闸+快照改位归因+统一异常日志+网络环境总览与SSE修复+多页签串页根治随 265 出包；须高于现场已装264/262/261/260/259/258/257/256/254/253/252/250）', fs.readFileSync(path.join(__dirname, '..', 'pubspec.yaml'), 'utf8').includes('version: 1.0.0+265'));
 
 console.log('\n===== v296 领料页现场反馈改造 实例证明 ' + (total - fail) + '/' + total + ' 通过 =====');
 process.exit(fail ? 1 : 0);

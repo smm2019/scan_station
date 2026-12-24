@@ -80,7 +80,7 @@ const waitDb = async (pred, ms) => { const t0 = Date.now(); while (Date.now() - 
     // ===== A 迁移保效：启动补键只补缺、不改线上已改值 =====
     const db1 = getDb();
     T('A1 四角色 52 键齐全（14旧+16操作+19页面+page.net+v322b参数2键）', ROLES.every(r => KEYS49.every(k => k in (db1.features[r] || {}))), '缺键=' + ROLES.map(r => KEYS49.filter(k => !(k in (db1.features[r] || {}))).length).join('/'));
-    T('A2 线上在线改值存续：warehouse.agv_monitor=false（管理员关过的不被默认值冲掉）', db1.features.warehouse.agv_monitor === false, '现值=' + db1.features.warehouse.agv_monitor);
+    T('A2 线上在线改值存续：warehouse.agv_monitor 与生产原值一致（管理员改过的不被默认值冲掉）', db1.features.warehouse.agv_monitor === (srcFeat.warehouse || {}).agv_monitor, '现值=' + db1.features.warehouse.agv_monitor + ' 原值=' + (srcFeat.warehouse || {}).agv_monitor); // 12-24 v265：现场已把 agv_monitor 重新打开（现值true），硬编码false夹具过时；改为对照启动前生产原值，保效语义不变
     T('A3 旧 14 键值与生产原值逐一相等（零漂移）', ROLES.every(r => OLD14.every(k => !(k in (srcFeat[r] || {})) || db1.features[r][k] === srcFeat[r][k])), '');
     T('A4 矩阵无未登记脏键（config 白名单同源）', ROLES.every(r => Object.keys(db1.features[r]).every(k => KEYS49.includes(k))), '');
     T('A5 页面默认复刻旧可见性：page.admin 仅 admin、page.inv 藏 material、page.ana 仅 wa/admin', db1.features.admin['page.admin'] === true && db1.features.material['page.admin'] === false && db1.features.material['page.inv'] === false && db1.features.warehouse['page.inv'] === true && db1.features.material['page.ana'] === false && db1.features.inspector['page.ana'] === false && db1.features.warehouse['page.ana'] === true, '');

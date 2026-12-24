@@ -83,7 +83,7 @@ let child = null;
     T('B7 briefVoice回退函数仍在位', nsvc.includes('static String briefVoice('));
     const pub = fs.readFileSync(path.join(__dirname, '..', 'pubspec.yaml'), 'utf8');
     const upd = fs.readFileSync(path.join(__dirname, '..', 'lib', 'update_page.dart'), 'utf8');
-    T('B8 版本264三处同步（pubspec/localBuild/防回退锚）', pub.includes('version: 1.0.0+264') && upd.includes('static const localBuild = 264;') && fs.readFileSync(path.join(__dirname, 'test_req_chips_v296.js'), 'utf8').includes("version: 1.0.0+264")); // ㊵v351-v354 随升版264同步（口径对齐+车辆控制+多标签+页内页签出包）
+    T('B8 版本265三处同步（pubspec/localBuild/防回退锚）', pub.includes('version: 1.0.0+265') && upd.includes('static const localBuild = 265;') && fs.readFileSync(path.join(__dirname, 'test_req_chips_v296.js'), 'utf8').includes("version: 1.0.0+265")); // ㊵v355-v359c 随升版265同步（发料档案+语音谐音+归因+异常日志+网络环境+多页签根治出包）
 
     // ===== C 端到端：隔离实例（合成精简库）=====
     fs.mkdirSync(TMP, { recursive: true });
