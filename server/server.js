@@ -8277,6 +8277,25 @@ return send(res, 200, {
           for (const x of db.ledger || []) { const pn = String(x.p || '').toUpperCase(); if (!pn) continue; const b = _bx[pn] = _bx[pn] || { s: new Set(), q: 0, rs: new Set(), ls: new Map() }; b.s.add(boxKeyOf(x)); b.q += Number(x.q) || 0; const L = String(x.l || '').toUpperCase(); if (/^NB04-/.test(L)) b.rs.add(boxKeyOf(x)); const _zone = L.replace(/-([1-4]F|\d{1,3})$/, ''); b.ls.set(_zone, (b.ls.get(_zone) || 0) + 1); } // ㉖v275 +rs=来料区框；㉖v290 +ls=货位排分布（只去末段层/格号：NB02-A-15-3F→NB02-A-15）
           for (const it of list) { const b = _bx[it.pn]; if (b && b.s.size) { it.boxes = b.s.size; it.perBoxQty = Math.round(b.q / b.s.size * 10) / 10; if (b.rs.size) it.recvBoxes = b.rs.size; it.locs = [...b.ls.entries()].sort((a, c) => c[1] - a[1]).slice(0, 4).map(([l, n]) => ({ l, n })); } } // ㉖v290 locs=按框数降序前4区（行内一眼看清货分布）
         }
+        // ㊶v361 零在架历史均值下发：histPerBox=近90天出库实发 件/框（按条码聚框，与建单核准/预览同口径）。
+        //   仅对零在架行算（有在架走 perBoxQty 原路，v128 D3 两字段不下发语义不动）——
+        //   网页建单据此折算+提示，杜绝"1框落成1件"（12-24 实锤 5268 模板行）。
+        { const _hasStk = list.some((x) => x.boxes === undefined);
+          if (_hasStk) {
+            const cut = Date.now() - 90 * 864e5, bag = {};
+            for (const o of Object.values(db.outbound || {})) {
+              const t = Number(o.createdAt) || 0; if (!t || t < cut) continue;
+              for (const it2 of o.items || []) {
+                const pn = String(it2.code || '').toUpperCase(); if (!pn) continue;
+                const bc = String(it2.barcode || '').toUpperCase() || pn + '|' + t;
+                const e = bag[bc] = bag[bc] || { pn, q: 0 }; e.q += Number(it2.qty) || 0;
+              }
+            }
+            const hb = {}, hq = {};
+            for (const b of Object.values(bag)) { hb[b.pn] = (hb[b.pn] || 0) + 1; hq[b.pn] = (hq[b.pn] || 0) + b.q; }
+            for (const it of list) if (it.boxes === undefined && hb[it.pn]) it.histPerBox = Math.round(hq[it.pn] / hb[it.pn] * 10) / 10;
+          }
+        }
         if (q) list = list.filter((x) => x.pn.includes(q) || x.nm.toUpperCase().includes(q) || String(x.mc || '').includes(q)); // ㉖v98c 可按物料号搜
         list.sort((a, b) => a.pn.localeCompare(b.pn));
         if ((url.searchParams.get('miss') || '') === '1' || (url.searchParams.get('miss') || '') === '2') { // ㉖G8 缺口扫描：=1 物料名缺口；㉖v98c =2 物料号缺口（在用零件号但 mitemDict 无值）
@@ -10546,12 +10565,31 @@ return send(res, 200, {
           // 均值（与字典下发同口径）：fallback 与"零在架仍可下单"的现行语义都靠它
           const _avg = {}; for (const x of db.ledger || []) { const pn = String(x.p || '').toUpperCase(); if (!pn) continue; const g = _avg[pn] || (_avg[pn] = { s: new Set(), q: 0 }); g.s.add(boxKeyOf(x)); g.q += Number(x.q) || 0; }
           const out = [];
+          const _pvHist = {}; // ㊶v361 零在架历史均值缓存（与建单核准 _obHistPer 同口径：近90天出库按条码聚框）
+          const _pvHistPer = (pn) => {
+            if (_pvHist[pn] !== undefined) return _pvHist[pn];
+            const cut = Date.now() - 90 * 864e5, bag = {};
+            for (const o of Object.values(db.outbound || {})) {
+              const t = Number(o.createdAt) || 0; if (!t || t < cut) continue;
+              for (const it of o.items || []) {
+                if (String(it.code || '').toUpperCase() !== pn) continue;
+                const bc = String(it.barcode || '').toUpperCase() || pn + '|' + t;
+                (bag[bc] = bag[bc] || { q: 0 }).q += Number(it.qty) || 0;
+              }
+            }
+            const bs = Object.values(bag);
+            return (_pvHist[pn] = bs.length ? bs.reduce((s, b) => s + b.q, 0) / bs.length : 0);
+          };
           for (const row of rows) {
             const per = (() => { const g = _avg[row.pn]; return g && g.s.size ? Math.round(g.q / g.s.size * 10) / 10 : 0; })();
             const sg = pickSuggest(row.pn, 1e12, undefined, undefined, undefined); // 天文需求→够数即停失效，纯 FIFO 顺序（受封顶）
             const avail = (sg.boxes || []);
             const picked = avail.slice(0, row.boxes);
-            if (!picked.length) { out.push({ pn: row.pn, boxesReq: row.boxes, mode: 'fallback', perBox: per, estQty: Math.round(row.boxes * (per || 1)), boxes: [], note: per > 0 ? '暂无在架可预占，按档案均值折算（入库后发料端自动按实际筐）' : '该零件无在架且无档案均值，按原值计' }); continue; }
+            if (!picked.length) { // ㊶v361 零在架兜底序=在架均值 > 近90天出库均值 > 原值+未折算标记（1框不再假落成1件）
+              const hp = per > 0 ? 0 : _pvHistPer(row.pn);
+              const eff = per > 0 ? per : hp;
+              out.push({ pn: row.pn, boxesReq: row.boxes, mode: 'fallback', perBox: eff > 0 ? Math.round(eff * 10) / 10 : per, estQty: Math.round(row.boxes * (eff || 1)), boxes: [], qtyUnconv: eff <= 0 || undefined, note: per > 0 ? '暂无在架可预占，按档案均值折算（入库后发料端自动按实际筐）' : (hp > 0 ? '暂无在架，按近90天出库实发均值折算（入库后发料端自动按实际筐）' : '该零件无在架且无出库史，件数未折算·按框数计，请人工核对') }); continue;
+            }
             const total = Math.round(picked.reduce((s, b) => s + (Number(b.q) || 0), 0) * 100) / 100;
             const capped = avail.length >= capN && row.boxes > capN; // 不足框数的两种因由要分开说，绝不把"封顶"报成"缺货"
             out.push({ pn: row.pn, boxesReq: row.boxes, mode: 'real', perBox: per, estQty: total, pickedN: picked.length, shortN: Math.max(0, row.boxes - picked.length), capped, availN: Math.min(avail.length, capN), boxes: picked.map((b) => ({ c: b.codes[0], l: b.l, b: b.b, q: Math.round((Number(b.q) || 0) * 100) / 100, cs: b.codes.length })) });
@@ -10723,6 +10761,25 @@ return send(res, 200, {
             if (!picked.length) return null; // 无在架可取=不换算，保留端上原值
             return picked.reduce((s, b) => s + (Number(b.q) || 0), 0);
           };
+          // ㊶v361 零在架历史均值折算（12-24 实锤 LL2026122415534198：模板行1框，5268零在架→端上无均值拿框当件、
+          //   服务端"保留端值"→1框落成1件，真实包装500件/框，等来料按单发1件即"发齐"丢499件需求）。
+          //   兜底序=FIFO实数 > 近90天出库实发均值（与补料建议 obPb 同口径：按条码聚框求件/框）> 保留端值+标记。
+          const _obHistCache = {}; // 本次建单内同零件只聚合一次（一单多行同零件防重复扫出库台账）
+          const _obHistPer = (pn) => { // 近90天出库 件/框 均值；无出库史=0（不折算，走标记兜底）
+            const k = String(pn || '').toUpperCase();
+            if (_obHistCache[k] !== undefined) return _obHistCache[k];
+            const cut = Date.now() - 90 * 864e5, bag = {};
+            for (const o of Object.values(db.outbound || {})) {
+              const t = Number(o.createdAt) || 0; if (!t || t < cut) continue;
+              for (const it of o.items || []) {
+                if (String(it.code || '').toUpperCase() !== k) continue;
+                const bc = String(it.barcode || '').toUpperCase() || k + '|' + t;
+                (bag[bc] = bag[bc] || { q: 0 }).q += Number(it.qty) || 0;
+              }
+            }
+            const bs = Object.values(bag);
+            return (_obHistCache[k] = bs.length ? bs.reduce((s, b) => s + b.q, 0) / bs.length : 0);
+          };
           for (const it of items) {
             const partNo = String(it.partNo || '').trim();
             const qty = Number(it.qty);
@@ -10734,12 +10791,19 @@ return send(res, 200, {
             }
             let finQty = qty;
             const boxesRaw = Number(it.boxes);
+            let qtyUnconv = false, histUsed = false; // ㊶v361 未折算标记/历史均值折算留痕分流
             if (Number.isFinite(boxesRaw) && boxesRaw > 0 && boxesRaw <= 50) {
               const sum = _fifoSum(partNo, Math.round(boxesRaw));
-              if (sum != null && sum > 0) finQty = sum; // 有在架可取→FIFO实数权威；算不出/零在架→保留端值
+              if (sum != null && sum > 0) finQty = sum; // 有在架可取→FIFO实数权威；算不出/零在架→走历史均值兜底
+              else { // ㊶v361 零在架：近90天出库实发均值折算（1框500件的零件不再落成1件）；无史才保留端值+标记
+                const hp = _obHistPer(partNo);
+                if (hp > 0) { finQty = Math.round(Math.round(boxesRaw) * hp); histUsed = true; }
+                else qtyUnconv = true;
+              }
             }
             const row = { partNo, itemName, qty: finQty, issued: [], rush: it.rush === true }; // v55 行级急料（列表靠前=加急）
-            if (finQty !== qty) row._qtyFix = `端上换算 ${qty} → FIFO选筐核准 ${finQty}（${it.boxes}框）`; // 仅差异行留痕
+            if (qtyUnconv) row.qtyUnconv = true; // ㊶v361 两端详情据此红字「件数未折算·按框数计」
+            if (finQty !== qty) row._qtyFix = histUsed ? `端上换算 ${qty} → 零在架按近90天出库均值折算 ${finQty}（${it.boxes}框）` : `端上换算 ${qty} → FIFO选筐核准 ${finQty}（${it.boxes}框）`; // 仅差异行留痕
             clean.push(row);
           }
           if (!clean.length) return send(res, 400, { ok: false, msg: '至少一行有效的零件号+数量' });

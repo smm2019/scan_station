@@ -1394,11 +1394,12 @@ class _ReqCreateSheetState extends State<_ReqCreateSheet> {
           pvR["mode"] == "real" &&
           (pvR["boxesReq"] as num?)?.toInt() == q &&
           (pvR["estQty"] as num?) != null;
+      final hp = (pvR?["perBox"] as num?)?.toDouble() ?? 0; // ㊶v361 预占回传的均值（零在架时=近90天出库实发均值，服务端同口径）
       final int qtyPieces = pvOk
           ? (pvR["estQty"] as num).round() // 预占实数：按将发筐真实件数（混框防均值失真，与签收对账同源）
           : (p.perBoxQty > 0
               ? (q * p.perBoxQty).round()
-              : q); // 无预览/框数已改未回→回退 v71b 均值换算
+              : (hp > 0 ? (q * hp).round() : q)); // 无预览/框数已改未回→回退 v71b 均值换算；㊶v361 零在架再回退出库均值（1框不再假落成1件），全无才按原值（服务端兜底+标记）
       // ㉖v185 补传原始框数 boxes：申请数换算移到服务端 FIFO 权威核准（创建端点与预览同码
       // 重算覆盖 qty），本地 qtyPieces 退居兜底初值——预览没回、均值失真的场景不再漏进单
       out.add({
@@ -6314,6 +6315,15 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
                                     child: Icon(Icons.my_location,
                                         size: 16, color: Colors.teal)),
                             ]),
+                            if (item["qtyUnconv"] == true) // ㊶v361 零在架且无出库史：框数被当件数落账，红字点破防"发1件即发齐"丢需求
+                              const Padding(
+                                  padding: EdgeInsets.only(top: 2),
+                                  child: Text(
+                                      "⚠ 件数未折算：该零件无在架且无出库史，申请数按框数计——请核对真实需求件数（可让下单人改数或撤单重下）",
+                                      style: TextStyle(
+                                          fontSize: 11,
+                                          color: Colors.redAccent,
+                                          fontWeight: FontWeight.w600))),
                             const SizedBox(height: 4),
                             Wrap(spacing: 4, runSpacing: 4, children: [
                               ...codes.map((c) {
