@@ -119,6 +119,7 @@ function netenvTcp(ip, port, ms) {
   });
 }
 let _netenvLive = null, _netenvLiveAt = 0, _netenvBusy = null;
+const _netPrev = new Map(); // ㊸v358 上一轮探测 ok 态（跃变判定基线；首轮只建基线不记录）
 const NETENV_TTL_MS = 30 * 1000;
 async function netenvProbe(force) {
   const now = Date.now();
@@ -139,6 +140,19 @@ async function netenvProbe(force) {
     const probes = await Promise.all(targets.map(async (t) => Object.assign({ id: t.id, name: t.name, ip: t.ip, port: t.port }, await netenvTcp(t.ip, t.port, 1500))));
     _netenvLive = { at: Date.now(), nics, probes };
     _netenvLiveAt = Date.now();
+    // ㊸v358 网络跃变旁路：失败（状态变化或错误变化才记，防持续失败刷屏）/坏转好各记一条进统一异常日志；首轮只建基线
+    try {
+      const had = _netPrev.size > 0;
+      for (const pr of probes) {
+        const prev = _netPrev.get(pr.id);
+        const errNow = pr.ok ? '' : String(pr.err || 'error');
+        if (had && (!pr.ok || prev === true)) {
+          if (!pr.ok && prev !== undefined && prev === false && _netPrev.get(pr.id + '|e') === errNow) continue; // 持续同错不重复记
+          _exPush(db, 'netFails', 2000, { t: Date.now(), id: pr.id, name: pr.name, ip: pr.ip, port: pr.port, ok: !!pr.ok, err: errNow, ms: Number(pr.ms) || 0 });
+        }
+        _netPrev.set(pr.id, !!pr.ok); _netPrev.set(pr.id + '|e', errNow);
+      }
+    } catch (_) {}
     return _netenvLive;
   })();
   try { return await _netenvBusy; } finally { _netenvBusy = null; }
@@ -176,6 +190,10 @@ function defaultDb() {
     prefTemplates: [], // ㉕F5 管理员配置模板 [{name,prefs,by,at}]
     errLogs: [], // ㉖⑩ PDA异常日志自动上报 [{id,at,by,dev,app,items:[{t,e,d,u}]}]（180天/2000批滚动）
     incidents: [], // ㉖v174 事故复盘单 [{id,at,by,createdBy,status,title,what,impact,whyRoot,mechanism,fix,prevent,ts}]（mechanism=强制回答"什么机制让它溜过去"，滚动留档500条）
+    loginFails: [], // ㊸v358 登录失败留痕 [{t,username,ip,why}]（成功不记=拍板；滚动2000条）
+    netFails: [], // ㊸v358 网络探测跃变 [{t,id,name,ip,port,ok,err,ms}]（失败或坏转好才记；滚动2000条）
+    scanRejects: [], // ㊸v358 账本登记拒回旁路 [{t,code,to,why,by}]（不改同步语义；滚动2000条）
+    reconFails: [], // ㊸v358 每日对账差异固化 [{t,day,a,b,ghosts,evap,movedBad,qtyCh,detail}]（滚动90条）
     stnMeta: {}, // ㉖⑫ 站台身份自定义 {编码:{alias:别名,role:any|out|in|insp,off:停用布尔,by,at}}
     projGroundMap: {}, // ㉖v118 项目→地面区映射 {项目码:'D'}：二楼人工直送路线的建议区（未配置项目=建议走AGV站台）
     nb01Alert: {}, // ㉖v118 来料区滞留提醒去重 {标签: 提醒时刻}（7天重置）
@@ -727,6 +745,10 @@ function loadDb() {
   if (!Array.isArray(d.prefTemplates)) { d.prefTemplates = []; added = true; }
   if (!Array.isArray(d.errLogs)) { d.errLogs = []; added = true; } // ㉖ PDA异常上报表（旧库补齐）
   if (!Array.isArray(d.incidents)) { d.incidents = []; added = true; } // ㉖v174 事故复盘单（旧库补齐）
+  if (!Array.isArray(d.loginFails)) { d.loginFails = []; added = true; } // ㊸v358 统一异常日志四表（旧库补齐）
+  if (!Array.isArray(d.netFails)) { d.netFails = []; added = true; }
+  if (!Array.isArray(d.scanRejects)) { d.scanRejects = []; added = true; }
+  if (!Array.isArray(d.reconFails)) { d.reconFails = []; added = true; }
   if (typeof d.stnMeta !== 'object' || d.stnMeta === null || Array.isArray(d.stnMeta)) { d.stnMeta = {}; added = true; } // ㉖⑫ 站台身份配置（旧库补齐）
   if (!d.locReserve || typeof d.locReserve !== 'object' || Array.isArray(d.locReserve)) { d.locReserve = {}; added = true; } // ㉖v54 货位预占表（旧库补齐）
   if (!d.inspSeen || typeof d.inspSeen !== 'object' || Array.isArray(d.inspSeen)) { d.inspSeen = {}; added = true; } // ㉖v55 检验历史索引（标签→最近结论）
@@ -2182,9 +2204,108 @@ function dailySnap() {
     const all = fs.readdirSync(dir).filter((x) => /^ledger-\d{8}\.json$/.test(x)).sort();
     while (all.length > 90) { const old = all.shift(); try { fs.unlinkSync(path.join(dir, old)); } catch (_) {} }
     console.log('[snap] 每日账本快照 ' + key + '（' + db.ledger.length + ' 条）');
+    try { reconDigest(key); } catch (_) {} // ㊸v358 快照落成即固化当日对账差异进统一异常日志
   } catch (e) { console.log('[snap] 失败：', e.message); logErr('dailySnap', e); }
 }
 setInterval(dailySnap, 30 * 60 * 1000).unref();
+// ---- ㊸v358 统一异常日志：八源读时聚合（不建双写大表；各源面板原样保留，本层只读归一） ----
+// 统一行 {t,cat,sev,src,who,obj,msg,ref,detail}；八分类=入库/出库/AGV/扫码/系统/应用/登录/网络；三级=严重/警告/提示。
+// 新增四张旁路小表 loginFails/netFails/scanRejects/reconFails 只记"原本无处可查"的异常，写入全 try/catch 不影响主流程。
+const EXLOG_CATS = ['入库', '出库', 'AGV', '扫码', '系统', '应用', '登录', '网络'];
+const EXLOG_SEVS = ['严重', '警告', '提示'];
+const EXLOG_SRC_CN = { event: 'AGV事件', syserr: '系统错误', app: '设备上报', ops: '巡检留痕', login: '登录', net: '网络', scan: '扫码', recon: '对账' };
+function _exPush(d, key, cap, row) { try { d[key] = d[key] || []; d[key].push(row); if (d[key].length > cap) d[key] = d[key].slice(-cap); save(); } catch (_) {} }
+function _exSevOf(s) { s = String(s || ''); if (/红牌|急停|幽灵/.test(s)) return '严重'; if (/恢复|解除|已认领|补建|补转|去重/.test(s)) return '提示'; return '警告'; }
+function _exEvClass(kind, who, msg) { // carEvents kind 自由串 → [分类,级别]（特判优先，其余归 AGV 兜底）
+  const k = String(kind || ''), w = String(who || ''), m = String(msg || '');
+  if (w === 'WMAS') return /凭证/.test(k + m) ? ['登录', _exSevOf(k)] : ['网络', _exSevOf(k)];
+  if (/看门狗/.test(w)) return ['系统', _exSevOf(k)];
+  if (/幽灵出库/.test(k)) return ['出库', '严重'];
+  if (/FIFO拦截|超发确认|签收后补退回|返架在途应急发料/.test(k)) return ['出库', '警告'];
+  if (/改位冲突|拉下架账实核对/.test(k)) return ['扫码', '警告'];
+  if (/出库台账补建|出库台账镜像去重|签收后补转/.test(k)) return ['出库', '提示'];
+  return ['AGV', _exSevOf(k)];
+}
+function _exOpsClass(act) { // 巡检白名单 act → [分类,级别]；非白名单返回 null（普通操作留痕不进异常日志）
+  const a = String(act || '');
+  if (a === '服务器异常') return null; // sysErr 源已覆盖，防双计
+  if (/^入库丢单巡检|^格位未上账|^粗码未上账|^入库流水数据病|^来料区停用期误扫/.test(a)) return ['入库', '警告'];
+  if (/^设备账本推送异常|^货位格式体检/.test(a)) return ['扫码', '警告'];
+  if (/^流水自动裁决/.test(a)) return ['扫码', '提示'];
+  if (/^库存自检-|^账实自检-/.test(a)) return ['扫码', /在途蒸发/.test(a) ? '严重' : '警告'];
+  if (/^重复有效流水/.test(a)) return ['扫码', '警告'];
+  return null;
+}
+function reconDigest(day) { // ㊸v358 每日快照后固化对账差异（拍板要做）：与 /api/reconcile 同口径同世代闸，只记真有差异的日
+  try {
+    const dir = path.join(DATA_DIR, 'snapshots');
+    const fsn = fs.readdirSync(dir).filter((x) => /^ledger-\d{8}\.json$/.test(x)).sort();
+    if (fsn.length < 2) return;
+    const pick = (f) => { try { return JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')); } catch (_) { return null; } };
+    const _ep = (o) => { if (!o) return ''; const e = String(o.epoch || ''); if (e) return e; const t = Date.parse(o.at || '') || 0; const cut = Number(db.ledgerEpochAt) || 0; return (cut && t && t < cut) ? 'PRE-GEN' : (String(db.ledgerEpoch || '') || 'LEGACY'); };
+    let two = fsn.slice(-2);
+    while (two.length === 2 && _ep(pick(two[0])) !== _ep(pick(two[1]))) two = [two[1]];
+    if (two.length < 2) return;
+    const A = pick(two[0]), B = pick(two[1]); if (!A || !B) return;
+    const dayB = two[1].slice(7, 15);
+    if ((db.reconFails || []).some((r) => r.day === dayB)) return; // 按日幂等
+    const ma = {}, mb = {};
+    for (const x of A.items || []) ma[String(x.c).toUpperCase()] = x;
+    for (const x of B.items || []) mb[String(x.c).toUpperCase()] = x;
+    const snapAt = Date.parse(A.at) || 0;
+    const scv = {}; for (const s0 of Object.values(db.scanlog || {})) { if (!s0.cx) scv[String(s0.code || '').toUpperCase()] = 1; }
+    const obv = {}; for (const o of Object.values(db.outbound || {})) for (const i of (o.items || [])) { const bc = String(i.barcode || '').toUpperCase(); if (bc) obv[bc] = 1; }
+    const fxv = {}; for (const f of db.ledgerFixes || []) { if (f.act === '消位' && (Date.parse(f.time) || 0) >= snapAt) fxv[String(f.code || '').toUpperCase()] = 1; }
+    const ghosts = [], evap = [], movedBad = [], qtyCh = [];
+    // 改位归因与 v357 三修同口径：网页修正→采集流水(时刻+货位铁证)→ops(快照A后时间闸)→mv新鲜度闸；查无据才算异常
+    const mvScan = {}; for (const s0 of Object.values(db.scanlog || {})) { if (s0.cx || !s0.code) continue; const k0 = String(s0.code).toUpperCase(); (mvScan[k0] = mvScan[k0] || []).push(s0); }
+    const ops3 = opsLoadDays(3);
+    const whyOk = (c, y) => {
+      const up = String(c).toUpperCase();
+      if ((db.ledgerFixes || []).some((x) => String(x.code || x.c || '').toUpperCase() === up && (Date.parse(x.time) || 0) >= snapAt)) return true;
+      if ((mvScan[up] || []).some((s0) => (Number(s0.t) || 0) >= snapAt && String((s0.st || s0.gl) || '').toUpperCase() === String(y.l || '').toUpperCase())) return true;
+      if (ops3.some((o) => (Number(o.t) || 0) >= snapAt && (String(o.det || '').toUpperCase().includes(up) || String(o.obj || '').toUpperCase() === up) && /叫车|移库|返架|改位|转单|盘点改账|恢复/.test(String(o.act || '')))) return true;
+      const fresh = (Number(y.t) || 0) >= snapAt;
+      if (fresh && String(y.mv || '') === 'AGV' && String(y.src || '').includes('-CK-')) return true;
+      if (fresh && String(y.mv || '') === '人工') return true;
+      return false;
+    };
+    for (const [c, x] of Object.entries(mb)) { if (!ma[c] && !scv[c] && !(db.seenOut || {})[c]) ghosts.push({ c, loc: x.l, p: x.p || '' }); }
+    for (const [c, x] of Object.entries(ma)) {
+      if (!mb[c]) { if (!obv[c] && !(db.seenOut || {})[c] && !fxv[c]) evap.push({ c, loc: x.l, p: x.p || '' }); continue; }
+      const y = mb[c];
+      if (String(y.l).toUpperCase() !== String(x.l).toUpperCase() && !whyOk(c, y)) movedBad.push({ c, from: x.l, to: y.l });
+      if ((Number(y.q) || 0) !== (Number(x.q) || 0)) qtyCh.push({ c, a: x.q || 0, b: y.q || 0 });
+    }
+    if (!ghosts.length && !evap.length && !movedBad.length && !qtyCh.length) return;
+    _exPush(db, 'reconFails', 90, { t: Date.now(), day: dayB, a: two[0].slice(7, 15), b: dayB, ghosts: ghosts.length, evap: evap.length, movedBad: movedBad.length, qtyCh: qtyCh.length, detail: { ghosts: ghosts.slice(0, 20), evap: evap.slice(0, 20), moved: movedBad.slice(0, 20), qty: qtyCh.slice(0, 20) } });
+  } catch (_) {}
+}
+function exlogCollect(o) { // 八源合并→时间窗→关键词→分类/级别计数→分类/级别过滤；合并 cap 5000 防大读
+  const now = Date.now();
+  const days = Math.min(90, Math.max(1, Number(o.days) || 7));
+  const cut = Number(o.from) || (now - days * 864e5);
+  const end = Number(o.to) || now;
+  const rows = [];
+  const add = (r) => { if (r.t >= cut && r.t <= end) rows.push(r); };
+  for (const e of db.carEvents || []) { const cs = _exEvClass(e.kind, e.who, e.msg); add({ t: Number(e.ts) || 0, cat: cs[0], sev: cs[1], src: 'event', who: String(e.who || ''), obj: '', msg: String(e.kind || '') + '：' + String(e.msg || ''), ref: '' }); }
+  for (const s of db.sysErr || []) { const w = String(s.where || ''); add({ t: Number(s.at) || 0, cat: /WMAS|MES/i.test(w) ? '登录' : '系统', sev: '严重', src: 'syserr', who: '', obj: w, msg: String(s.msg || ''), ref: s.id || '', detail: { stack: s.stack || '', extra: s.extra || '' } }); }
+  for (const b of db.errLogs || []) for (const i of b.items || []) { add({ t: Date.parse(i.t) || Number(b.at) || 0, cat: '应用', sev: '警告', src: 'app', who: String(i.u || b.by || ''), obj: String(b.dev || ''), msg: (String(i.e || '') + ' ' + String(i.d || '')).trim(), ref: b.id || '', detail: { dev: b.dev || '', app: b.app || '' } }); }
+  for (const op of opsLoadDays(Math.min(days, 7))) { const cs = _exOpsClass(op.act); if (!cs) continue; add({ t: Number(op.t) || 0, cat: cs[0], sev: cs[1], src: 'ops', who: String(op.by || ''), obj: String(op.obj || ''), msg: String(op.act || '') + '：' + String(op.det || ''), ref: '' }); }
+  for (const r of db.loginFails || []) add({ t: Number(r.t) || 0, cat: '登录', sev: '警告', src: 'login', who: String(r.username || ''), obj: String(r.ip || ''), msg: '登录失败：' + String(r.why || ''), ref: '' });
+  for (const r of db.netFails || []) add({ t: Number(r.t) || 0, cat: '网络', sev: r.ok ? '提示' : '警告', src: 'net', who: '', obj: String(r.name || '') + '(' + String(r.ip || '') + ':' + String(r.port || '') + ')', msg: r.ok ? '探测恢复连通' : ('探测失败：' + String(r.err || '')), ref: String(r.id || ''), detail: { ms: Number(r.ms) || 0 } });
+  for (const r of db.scanRejects || []) add({ t: Number(r.t) || 0, cat: '扫码', sev: '警告', src: 'scan', who: String(r.by || ''), obj: String(r.code || ''), msg: '登记拒回：' + String(r.why || ''), ref: String(r.to || '') });
+  for (const r of db.reconFails || []) add({ t: Number(r.t) || 0, cat: '扫码', sev: '严重', src: 'recon', who: '系统', obj: '快照' + String(r.day || ''), msg: '对账差异：幽灵' + (r.ghosts || 0) + '/蒸发' + (r.evap || 0) + '/无据改位' + (r.movedBad || 0) + '/改量' + (r.qtyCh || 0), ref: String(r.day || ''), detail: r.detail || null });
+  rows.sort((a, b) => (b.t || 0) - (a.t || 0));
+  const q = String(o.q || '').trim().toLowerCase();
+  const qf = rows.slice(0, 5000).filter((r) => !q || (r.msg + ' ' + r.who + ' ' + r.obj).toLowerCase().includes(q));
+  const cats = {}, sevs = {};
+  for (const c of EXLOG_CATS) cats[c] = 0;
+  for (const s of EXLOG_SEVS) sevs[s] = 0;
+  for (const r of qf) { cats[r.cat] = (cats[r.cat] || 0) + 1; sevs[r.sev] = (sevs[r.sev] || 0) + 1; }
+  const flt = qf.filter((r) => (!o.cat || r.cat === o.cat) && (!o.sev || r.sev === o.sev));
+  return { rows: flt, cats, sevs, total: flt.length };
+}
 // ---- ㉖v94n 预约到期巡检：每日 9 点后一次——数量预约超期望日未达成→提醒预约人（可改日/取消），并给仓管知会；履行后自动消解 ----
 let _bkDueLast = '';
 function bookingDueSweep() {
@@ -5788,7 +5909,7 @@ function failCheck(username) {
   if (arr.length >= LOGIN_FAIL_LIMIT) return false;
   failMap.set(username, arr); return true;
 }
-function failRecord(username) { const arr = failMap.get(username) || []; arr.push(Date.now()); failMap.set(username, arr); }
+function failRecord(username, ip, why) { const arr = failMap.get(username) || []; arr.push(Date.now()); failMap.set(username, arr); try { _exPush(db, 'loginFails', 2000, { t: Date.now(), username: String(username || '').slice(0, 40), ip: String(ip || '').slice(0, 45), why: String(why || '').slice(0, 30) }); } catch (_) {} } // ㊸v358 旁路落统一异常日志（登录成功不记=拍板）
 
 // ---------------- HTTP ----------------
 function send(res, code, obj, extra) {
@@ -6035,11 +6156,11 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
       const username = String(b.username || '').trim();
       const password = String(b.password || '');
       if (!username || !password) return send(res, 400, { ok: false, msg: '账号密码不能为空' });
-      if (!failCheck(username)) return send(res, 429, { ok: false, msg: '失败次数过多，请1分钟后再试' });
+      if (!failCheck(username)) { failRecord(username, clientIp(req), '限速拒绝'); return send(res, 429, { ok: false, msg: '失败次数过多，请1分钟后再试' }); } // ㊸v358 限速拒绝也留痕
       const u = db.users.find(x => x.username === username);
-      if (!u) { failRecord(username); return send(res, 401, { ok: false, msg: '账号或密码错误' }); }
+      if (!u) { failRecord(username, clientIp(req), '账号不存在'); return send(res, 401, { ok: false, msg: '账号或密码错误' }); }
       if (!u.salt || !u.passHash) return send(res, 403, { ok: false, code: 'pwBroken', msg: '该账号密码数据异常，请联系管理员在「用户管理」重置密码' }); // ㉖v59 无盐账号防御：旧数据/异常写入致salt缺失，此前hashPw(undefined)抛500
-      if (hashPw(password, u.salt) !== u.passHash) { failRecord(username); return send(res, 401, { ok: false, msg: '账号或密码错误' }); }
+      if (hashPw(password, u.salt) !== u.passHash) { failRecord(username, clientIp(req), '密码错误'); return send(res, 401, { ok: false, msg: '账号或密码错误' }); }
       if (!u.enabled) return send(res, 403, { ok: false, code: 'disabled', msg: '账号已被停用，请联系管理员' });
       { const _dv = String(b.dev || '').trim().slice(0, 60); const _drec = _dv && (db.devices || {})[_dv]; if (_drec && _drec.blocked) { devAuditPush('拒绝(拉黑设备)', _dv, clientIp(req), u, ''); return send(res, 403, { ok: false, code: 'devBlocked', msg: '该设备已被管理员拉黑，禁止登录' }); } }
       const token = newToken();
@@ -6266,10 +6387,11 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
             if (!it._split && _tr[key] !== tombT) {
               _tr[key] = tombT;
               rejected.push(key + '（该框已于 ' + localDT(new Date(tombT).toISOString(), 16) + ' 出库/作废，本机旧缓存回推被挡——无需重新登记，拉取一次自动清掉）');
+              _exPush(db, 'scanRejects', 2000, { t: Date.now(), code: key, to: String(it.l || ''), why: '出库/作废墓碑挡回旧缓存', by: u.name }); // ㊸v358 拒回旁路留痕
             }
             continue;
           }
-          if (!_fpOld[key] && !Object.keys(_fpOld).length && old && it.t > 0 && Number(old.t) > it.t) { skipped++; rejected.push(key); continue; } // 设备首推无指纹档案：保守回退旧规则（t更旧者拒），防服务重启窗口倒退
+          if (!_fpOld[key] && !Object.keys(_fpOld).length && old && it.t > 0 && Number(old.t) > it.t) { skipped++; rejected.push(key); _exPush(db, 'scanRejects', 2000, { t: Date.now(), code: key, to: String(it.l || ''), why: '首推保守闸：登记时刻旧于服务器现值', by: u.name }); continue; } // 设备首推无指纹档案：保守回退旧规则（t更旧者拒），防服务重启窗口倒退 ㊸v358 旁路留痕
           // ㉖v97c 复核补闸：本设备从未推过该行(_fpOld无键)、服务器现值登记时刻更新、且内容非服务器历史值
           // （2280三子句已放行"原样重放"）——旧版此路会直接把别机的新登记覆盖回旧位（弹窗文案
           // "被其他设备更新的数据覆盖"暗示的真实现象，v95c派生值漂移正是触发器）。拒回带原因+按(键,时刻)去重只提示一次
@@ -6277,7 +6399,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
             skipped++;
             const _sr = (db.tombReject = db.tombReject || {});
             const _sk = 'S|' + key + '|' + it.t;
-            if (!_sr[_sk]) { _sr[_sk] = tombT || it.t; rejected.push(key + '（服务器已有更新登记 ' + localDT(new Date(Number(old.t) || 0).toISOString(), 16) + '，本机旧缓存未生效——拉取对齐即可，无需重新登记）'); }
+            if (!_sr[_sk]) { _sr[_sk] = tombT || it.t; rejected.push(key + '（服务器已有更新登记 ' + localDT(new Date(Number(old.t) || 0).toISOString(), 16) + '，本机旧缓存未生效——拉取对齐即可，无需重新登记）'); _exPush(db, 'scanRejects', 2000, { t: Date.now(), code: key, to: String(it.l || ''), why: '服务器已有更新登记，旧缓存未生效', by: u.name }); } // ㊸v358 旁路留痕
             continue;
           }
           // ㉖v186 旧骨架改位闸（11-15 N26J220047 实锤事故：宋明明 08:51 正确改位 16-01，刘向轩设备 09:08
@@ -6296,7 +6418,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
             // 注：本轮无指纹档案设备首推命中本闸时，4049 回退闸已 continue 在前，fp 副作用到不了这里。
             const _lr2 = (db.tombReject = db.tombReject || {});
             const _lk2 = 'L|' + key + '|' + (Number(old.t) || 0);
-            if (!_lr2[_lk2]) { _lr2[_lk2] = rec0; rejected.push(key + '（本机货位 ' + it.l + ' 是旧缓存——服务器已于 ' + localDT(new Date(Number(old.t) || 0).toISOString(), 16) + ' 更新登记为 ' + String(old.l || '') + '，旧缓存改位不生效——拉取一次自动清掉，无需重新登记）'); }
+            if (!_lr2[_lk2]) { _lr2[_lk2] = rec0; rejected.push(key + '（本机货位 ' + it.l + ' 是旧缓存——服务器已于 ' + localDT(new Date(Number(old.t) || 0).toISOString(), 16) + ' 更新登记为 ' + String(old.l || '') + '，旧缓存改位不生效——拉取一次自动清掉，无需重新登记）'); _exPush(db, 'scanRejects', 2000, { t: Date.now(), code: key, to: String(it.l || ''), why: '旧骨架改位被挡（服务器现值更新）', by: u.name }); } // ㊸v358 旁路留痕
             continue;
           }
           // ㉖v118 迁移方向闸：二楼库位→来料区(NB04) 逆流禁止——NB04 只是"未入库前"的家，已上二楼架/地面的框不得回流来料区
@@ -6304,7 +6426,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
           if (old && locRecv(it.l) && !locRecv(old.l)) {
             skipped++;
             const _nr = (db.nb01Reject = db.nb01Reject || {});
-            if (!_nr[key]) { _nr[key] = rec0; rejected.push(key + '（货位由 ' + String(old.l || '') + ' 改回来料区 ' + it.l + ' 被挡——已入库框不允许回流来料区，如需纠正请在管理端「账本修正」操作并填原因）'); }
+            if (!_nr[key]) { _nr[key] = rec0; rejected.push(key + '（货位由 ' + String(old.l || '') + ' 改回来料区 ' + it.l + ' 被挡——已入库框不允许回流来料区，如需纠正请在管理端「账本修正」操作并填原因）'); _exPush(db, 'scanRejects', 2000, { t: Date.now(), code: key, to: String(it.l || ''), why: '已入库框回流来料区被挡', by: u.name }); } // ㊸v358 旁路留痕
             continue pushLoop;
           }
           _fpNew[key] = h; // 本轮该设备视图留档
@@ -6319,6 +6441,7 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
               // 同框豁免：框键一致，或同零件号（与库存"同货位+同零件号=同框"口径一致；一框先无托号后补托号时两键不同但确属同框）
               if (boxKeyOf(orow) === _bk || (it.p && String(orow.p || '').toUpperCase() === it.p)) continue;
               rejected.push(key + '（目标货位 ' + it.l + ' 已被框 ' + oc + ' 占用）'); skipped++; locConflict++;
+              _exPush(db, 'scanRejects', 2000, { t: Date.now(), code: key, to: String(it.l || ''), why: '目标货位已被框 ' + oc + ' 占用', by: u.name }); // ㊸v358 拒回旁路留痕
               // ㉖v122 撞格点名：旧版只进同步弹窗，人点掉"知道了"就忘（11-07 现场三框同扫 A-01-001，
               // 两人以为都登记成功）——补站内消息点名推送者本人，同标签同目标格 10 分钟内只提醒一次防刷屏
               { const _ln = (db.locNotify = db.locNotify || {}); const _lk = key + '|' + it.l; const _now2 = Date.now();
@@ -11598,6 +11721,14 @@ return send(res, 200, {
       if (req.method === 'DELETE' && p === '/api/admin/syserr') {
         const n = (db.sysErr || []).length; db.sysErr = []; save(); pushOps(u, '清理系统错误日志', '', n + ' 条');
         return send(res, 200, { ok: true, msg: '已清理 ' + n + ' 条系统错误记录' });
+      }
+      // ---- ㊸v358 统一异常日志：八源读时聚合只读端点（各源面板原样保留；requireAdmin 闸内零新权限键） ----
+      if (req.method === 'GET' && p === '/api/admin/exlog') {
+        const sp = url.searchParams;
+        const r = exlogCollect({ cat: String(sp.get('cat') || ''), sev: String(sp.get('sev') || ''), q: String(sp.get('q') || ''), days: sp.get('days'), from: sp.get('from'), to: sp.get('to') });
+        const size = Math.min(200, Math.max(1, parseInt(sp.get('size') || '100') || 100));
+        const page = Math.max(1, parseInt(sp.get('page') || '1') || 1);
+        return send(res, 200, { ok: true, total: r.total, cats: r.cats, sevs: r.sevs, page, size, srcCn: EXLOG_SRC_CN, rows: r.rows.slice((page - 1) * size, page * size) });
       }
       // ---- 管理员：用户管理 ----
       if (req.method === 'GET' && p === '/api/users') {
