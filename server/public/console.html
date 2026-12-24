@@ -2222,12 +2222,19 @@ async function adDev(dev,act){if(act=='block'&&!confirm('拉黑设备 '+dev+'？
 // ===== ㉝v325 网络环境页签：静态台账（netenv_profile.json）+ 实时体检（服务端白名单 TCP 探测，30s 缓存）=====
 // 数据红线：本页永不展示口令/凭据；172.25.1.x=总部服务器（用户定案）；台账与实配冲突处以实配为准并列差异对照。
 let NEJ=null;
+let NDJ=null,ND_LEGACY=false; // ㊹v359 设备视角数据缓存 / 旧服务回落标记
 async function pgNet(silent){const _af=(U&&U.features)||{};if('page.net' in _af?_af['page.net']!==true:(U.role!=='admin'&&U.role!=='warehouse')){$('#main').innerHTML='<div class="card" style="color:var(--sub)">网络环境仅管理员/仓管员可见</div>';return}
+ if(!silent&&!ND_LEGACY)$('#main').innerHTML='<div class="card skl" style="height:20px;margin-bottom:10px"></div><div class="card skl" style="height:200px"></div>';
+ if(ND_LEGACY)return pgNetLegacy(silent); // 旧版服务无 netdev 接口→整页回落旧台账视图
+ let j;try{j=await api('/api/netdev')}catch(e){$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题')+'　<button class="pill" onclick="pgNet()">重试</button></div>';return}
+ if(!j.ok){if(/不存在|未知|404/.test(j.msg||'')){ND_LEGACY=true;return pgNetLegacy(silent)}$('#main').innerHTML='<div class="card" style="color:var(--warn)">'+_esc(j.msg||'接口返回异常')+' <button class="pill q" onclick="pgNet()">重试</button></div>';return}
+ NDJ=j;ndRender(j);clearInterval(window._netT);window._netT=setInterval(()=>{if(TAB==='net')srNet()},60000);} /* ㊹v359 静默刷新60s（服务端30s缓存限频）；㉝v325 旧台账为页内折叠区 */
+async function pgNetLegacy(silent){ // ㊹v359 旧版服务回落：原 v325 整页台账（守卫已由 pgNet 前置）
  if(!silent)$('#main').innerHTML='<div class="card skl" style="height:20px;margin-bottom:10px"></div><div class="card skl" style="height:200px"></div>';
  let j;try{j=await api('/api/netenv')}catch(e){$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题')+'　<button class="pill" onclick="pgNet()">重试</button></div>';return}
  if(!j.ok){$('#main').innerHTML='<div class="card" style="color:var(--warn)">'+(/不存在|未知|404/.test(j.msg||'')?'当前服务运行的是<b>旧版代码</b>，还没有网络环境接口——<b>重启服务</b>后本页即可使用。':_esc(j.msg||'接口返回异常'))+' <button class="pill q" onclick="pgNet()">重试</button></div>';return}
- NEJ=j;netRender(j);clearInterval(window._netT);window._netT=setInterval(()=>{if(TAB==='net')srNet()},60000);} /* ㉝v325 静默刷新：60s 拉缓存体检（服务端 30s 缓存限频），不打扰操作 */
-function netRender(j){const P=j.profile||{},L=j.live||{},site=P.site||{},svcs=P.services||[],devs=P.devices||[],vlans=P.vlans||[],risks=P.risks||[],diff=P.docdiff||[],glo=P.glossary||[],wifi=P.wifi||{},hq=P.hqLink||{};
+ NEJ=j;netLedgerRender(j);clearInterval(window._netT);window._netT=setInterval(()=>{if(TAB==='net')srNet()},60000);}
+function netLedgerRender(j,box){const P=j.profile||{},L=j.live||{},site=P.site||{},svcs=P.services||[],devs=P.devices||[],vlans=P.vlans||[],risks=P.risks||[],diff=P.docdiff||[],glo=P.glossary||[],wifi=P.wifi||{},hq=P.hqLink||{}; // ㊹v359 原 netRender 改名：旧台账整页渲染（回落视图/折叠区数据源；box=指定容器）
  const probes=L.probes||[],nics=L.nics||[];
  const pok=probes.filter(x=>x.ok).length,pn=probes.length;
  const hqS=svcs.filter(s=>s.scope==='hq'),hqP=probes.filter(x=>hqS.some(s=>x.ip===s.host));
@@ -2254,24 +2261,24 @@ function netRender(j){const P=j.profile||{},L=j.live||{},site=P.site||{},svcs=P.
  if(r0)concl.push(['bad','❌ 存在 '+r0+' 项 P0 风险（弱口令/服务器错位/链路无监控），建议本周内处置，明细见下方风险清单。']);
  h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🩺 体检结论（给普通人的一句话版）</b><div style="margin-top:6px;font-size:12.5px;line-height:1.9">'+concl.map(c=>'<div style="color:var(--'+(c[0]==='ok'?'ok':c[0]==='bad'?'bad':'warn')+')">'+_esc(c[1])+'</div>').join('')+'</div><div style="font-size:11px;color:var(--sub);margin-top:4px">整体：'+_esc((P.meta&&P.meta.base)||'')+' · '+_esc((P.meta&&P.meta.note)||'')+'</div></div>';
  // ② 拓扑 SVG（分层示意：出口→核心→汇聚→接入/AC；总部经专线）
- const box=(x,y,w2,t1,t2,col)=>'<g><rect x="'+x+'" y="'+y+'" width="'+w2+'" height="40" rx="7" fill="'+col+'14" stroke="'+col+'" stroke-width="1.2"/><text x="'+(x+w2/2)+'" y="'+(y+17)+'" font-size="11" font-weight="700" fill="var(--txt,#333)" text-anchor="middle">'+t1+'</text><text x="'+(x+w2/2)+'" y="'+(y+32)+'" font-size="9.5" fill="var(--sub)" text-anchor="middle">'+t2+'</text></g>';
+ const ndBox=(x,y,w2,t1,t2,col)=>'<g><rect x="'+x+'" y="'+y+'" width="'+w2+'" height="40" rx="7" fill="'+col+'14" stroke="'+col+'" stroke-width="1.2"/><text x="'+(x+w2/2)+'" y="'+(y+17)+'" font-size="11" font-weight="700" fill="var(--txt,#333)" text-anchor="middle">'+t1+'</text><text x="'+(x+w2/2)+'" y="'+(y+32)+'" font-size="9.5" fill="var(--sub)" text-anchor="middle">'+t2+'</text></g>'; // ㊹v359 原名 box 与容器参数重名→改名（函数内局部，无外部引用）
  const ln=(x1,y1,x2,y2,dash)=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="var(--sub)" stroke-width="1.1"'+(dash?' stroke-dasharray="4 3"':'')+'/>';
  h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🗺 网络拓扑（分层示意）</b><div style="font-size:11px;color:var(--sub);margin:2px 0 6px">实线=本地链路 · 虚线=跨厂区专线/无线 · 地址为管理口</div><div style="overflow:auto"><svg viewBox="0 0 920 330" style="width:100%;min-width:640px;height:auto;display:block">'
   +ln(150,50,300,50)+ln(430,50,560,50)+ln(365,90,365,120)+ln(365,160,365,190)
   +ln(300,210,120,240)+ln(340,230,300,240)+ln(400,230,480,240)+ln(440,210,660,240)
   +ln(690,90,690,120,true)+ln(760,160,760,190,true)
-  +box(20,30,130,'公网出口','移动 183.249.84.125','#e07000')
-  +box(300,30,130,'防火墙','10.96.0.1 · v8.0.95','#e53935')
-  +box(560,30,180,'总部服务器（172.25.1.x）','MES .141 · WMAS .155:8080','#7c86e8')
-  +box(300,120,130,'核心交换机','10.96.0.254 · 三层网关','#515bd4')
-  +box(300,190,130,'AGG 汇聚','10.96.0.250 · STP根 · 万兆','#00897b')
-  +box(40,240,160,'POE1-4 接入','.248-.245 · PoE供电 · 万兆上联','#00897b')
-  +box(230,240,160,'CJACC1-4 车间接入','.244-.241 · 千兆上联⚠瓶颈','#e07000')
-  +box(420,240,150,'AC 无线控制器','.249(台账)/10.95.0.249(实配)','#7c86e8')
-  +box(600,240,180,'37×WA7220 AP','HST-BG→12 · HST-MES→31 · HST-AGV→33','#7c86e8')
-  +box(620,120,150,'总部专线（4跳）','tracert 实测 ~37ms · 无台账⚠','#e53935')
+  +ndBox(20,30,130,'公网出口','移动 183.249.84.125','#e07000')
+  +ndBox(300,30,130,'防火墙','10.96.0.1 · v8.0.95','#e53935')
+  +ndBox(560,30,180,'总部服务器（172.25.1.x）','MES .141 · WMAS .155:8080','#7c86e8')
+  +ndBox(300,120,130,'核心交换机','10.96.0.254 · 三层网关','#515bd4')
+  +ndBox(300,190,130,'AGG 汇聚','10.96.0.250 · STP根 · 万兆','#00897b')
+  +ndBox(40,240,160,'POE1-4 接入','.248-.245 · PoE供电 · 万兆上联','#00897b')
+  +ndBox(230,240,160,'CJACC1-4 车间接入','.244-.241 · 千兆上联⚠瓶颈','#e07000')
+  +ndBox(420,240,150,'AC 无线控制器','.249(台账)/10.95.0.249(实配)','#7c86e8')
+  +ndBox(600,240,180,'37×WA7220 AP','HST-BG→12 · HST-MES→31 · HST-AGV→33','#7c86e8')
+  +ndBox(620,120,150,'总部专线（4跳）','tracert 实测 ~37ms · 无台账⚠','#e53935')
   +'<text x="465" y="42" font-size="9.5" fill="var(--sub)" text-anchor="middle">公网</text><text x="500" y="64" font-size="9.5" fill="var(--sub)" text-anchor="middle">专线(虚线)</text>'
-  +box(770,190,140,'本机 WMS 服务器',_esc((nic0.ip||site.ip||'?'))+' · Wi-Fi⚠ VLAN17','#e53935')
+  +ndBox(770,190,140,'本机 WMS 服务器',_esc((nic0.ip||site.ip||'?'))+' · Wi-Fi⚠ VLAN17','#e53935')
   +'</svg></div></div>';
  // ③ 业务系统链路
  h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🔗 业务系统链路（谁在哪、通不通）</b><div style="overflow:auto;margin-top:6px"><table style="width:100%;font-size:12px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">系统</th><th>地址</th><th>位置</th><th>用途</th><th>实时探测</th><th>基线（整理时实测）</th></tr></thead><tbody>'
@@ -2305,8 +2312,74 @@ function netRender(j){const P=j.profile||{},L=j.live||{},site=P.site||{},svcs=P.
   +'<div class="card"><b style="font-size:13px">📖 名词小词典（点开看懂）</b><div style="margin-top:6px">'
   +glo.map(g=>'<details style="border-bottom:1px solid var(--line);padding:5px 2px"><summary style="cursor:pointer;font-size:12px;font-weight:600">'+_esc(g[0])+'</summary><div style="font-size:11.5px;color:var(--sub);padding:4px 2px;line-height:1.7">'+_esc(g[1])+'</div></details>').join('')
   +'</div></div></div>';
+ (box||$('#main')).innerHTML=h;}
+async function netRefresh(btn){if(btn)btn.disabled=true;try{if(!ND_LEGACY){const j=await api('/api/netdev');if(j.ok){NDJ=j;ndRender(j);T('✅ 已刷新',1)}else T('❌ '+(j.msg||'失败'))}else{const j=await api('/api/netenv?refresh=1');if(j.ok){NEJ=j;netLedgerRender(j);T('✅ 已重新体检',1)}else T('❌ '+(j.msg||'失败'))}}catch(_){T('刷新失败')}if(btn)btn.disabled=false}
+// ===== ㊹v359 服务器设备视角渲染：进出带宽/连接/在线设备/压力分 + 台账折叠区 =====
+function ndFmtK(k){k=Number(k)||0;return k>=1024?(k/1024).toFixed(2)+' MB/s':k.toFixed(1)+' KB/s'}
+function ndChart(cv){ // 双线图：进/出带宽 KB/s，1小时窗30s粒度；纯SVG自绘
+ if(!cv||!cv.length)return '<div style="color:var(--sub);font-size:12px;padding:14px 4px">尚无样本（服务启动后每30秒一拍，首拍建基线）</div>';
+ const W=720,H=150,PX=34,PT=10,PB=20,n=cv.length;
+ const mx=Math.max(1,...cv.map(x=>Math.max(x.inK||0,x.outK||0)));
+ const px=i=>PX+i*(W-PX-8)/Math.max(1,n-1),py=v=>PT+(1-v/mx)*(H-PT-PB);
+ const line=(k,c)=>'<polyline points="'+cv.map((x,i)=>px(i).toFixed(1)+','+py(x[k]||0).toFixed(1)).join(' ')+'" fill="none" stroke="'+c+'" stroke-width="1.8" stroke-linejoin="round"/>';
+ const t0=new Date(cv[0].at),t1=new Date(cv[n-1].at),fmt=d=>String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+ return '<div style="overflow:auto"><svg viewBox="0 0 '+W+' '+H+'" style="width:100%;min-width:480px;display:block">'
+  +'<line x1="'+PX+'" y1="'+(H-PB)+'" x2="'+(W-8)+'" y2="'+(H-PB)+'" stroke="var(--line)"/>'
+  +'<text x="'+(PX-4)+'" y="'+(PT+8)+'" font-size="9" fill="var(--sub)" text-anchor="end">'+mx.toFixed(0)+'</text><text x="'+(PX-4)+'" y="'+(H-PB)+'" font-size="9" fill="var(--sub)" text-anchor="end">0</text>'
+  +line('inK','#2E7D32')+line('outK','#E07000')
+  +'<text x="'+PX+'" y="'+(H-5)+'" font-size="9" fill="var(--sub)">'+fmt(t0)+'</text><text x="'+(W-8)+'" y="'+(H-5)+'" font-size="9" fill="var(--sub)" text-anchor="end">'+fmt(t1)+'</text>'
+  +'<text x="'+(W-170)+'" y="'+(PT+8)+'" font-size="10" fill="#2E7D32">— 入口↓ KB/s</text><text x="'+(W-80)+'" y="'+(PT+8)+'" font-size="10" fill="#E07000">— 出口↑ KB/s</text>'
+  +'</svg></div>';}
+function ndReqChart(cv){ // 请求速率柱+慢请求红点
+ if(!cv||!cv.length)return '<div style="color:var(--sub);font-size:12px;padding:14px 4px">尚无样本</div>';
+ const W=720,H=130,PX=34,PT=10,PB=20,n=cv.length;
+ const mx=Math.max(1,...cv.map(x=>x.req||0));
+ const bw=Math.max(2,(W-PX-8)/n-1.5),px=i=>PX+i*(W-PX-8)/Math.max(1,n-1),py=v=>PT+(1-v/mx)*(H-PT-PB);
+ return '<div style="overflow:auto"><svg viewBox="0 0 '+W+' '+H+'" style="width:100%;min-width:480px;display:block">'
+  +'<line x1="'+PX+'" y1="'+(H-PB)+'" x2="'+(W-8)+'" y2="'+(H-PB)+'" stroke="var(--line)"/>'
+  +'<text x="'+(PX-4)+'" y="'+(PT+8)+'" font-size="9" fill="var(--sub)" text-anchor="end">'+mx+'</text>'
+  +cv.map((x,i)=>{const y=py(x.req||0);return '<rect x="'+(px(i)-bw/2).toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+(H-PB-y).toFixed(1)+'" fill="#515bd4" opacity=".65"><title>'+new Date(x.at).toLocaleTimeString('zh-CN',{hour12:false})+' · '+(x.req||0)+'请求 · 慢'+(x.slow||0)+' · 5xx'+(x.err||0)+' · p95='+(x.p95||0)+'ms</title></rect>'+((x.slow||0)>0?'<circle cx="'+px(i).toFixed(1)+'" cy="'+(PT+3)+'" r="2.5" fill="var(--bad)"/>':'')}).join('')
+  +'<text x="'+(W-8)+'" y="'+(H-5)+'" font-size="9" fill="var(--sub)" text-anchor="end">柱=请求/30s · 红点=该拍有慢请求(&gt;2s)</text>'
+  +'</svg></div>';}
+function ndRender(j){
+ const K=j.kpi||{},ID=j.id||{},PR=j.press||{},cv=j.curve||[];
+ const lvlC=PR.lvl==='过载'?'var(--bad)':PR.lvl==='偏高'?'var(--warn)':PR.lvl==='正常'?'var(--pri)':'var(--ok)';
+ const kpi=(t,v,c,sub)=>'<div class="card kpi"><div style="font-size:11.5px;color:var(--sub)">'+t+'</div><div style="font-size:20px;font-weight:800;color:'+c+'">'+v+'</div><div style="font-size:10.5px;color:var(--sub)">'+sub+'</div></div>';
+ const since=new Date(ID.since||Date.now()),fmt=d=>String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+ let h='<div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px"><b style="font-size:15px">🖧 服务器网络总览（把本机当一台网络设备看）</b><span style="font-size:11.5px;color:var(--sub)">'+_esc(ID.host||'')+' · 端口'+(ID.port||'')+' · 已运行'+(ID.upMin||0)+'分钟 · 流量统计自 '+fmt(since)+' 起（重启清零）</span><button class="pill" onclick="netRefresh(this)">🔄 刷新</button></div>';
+ h+='<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));margin-bottom:10px">'
+  +kpi('出口带宽 ↑',ndFmtK(K.outK),'var(--pri)','链路利用率 '+(PR.util||0)+'%（口径 '+(PR.capMbps||100)+'Mbps）')
+  +kpi('入口带宽 ↓',ndFmtK(K.inK),'var(--pri)','本服务实测字节速率')
+  +kpi('在线设备',(K.devN||0),'var(--ok)','PDA '+(K.pdaN||0)+' · 网页 '+(K.webN||0))
+  +kpi('活跃连接',(K.conn||0),'var(--ok)','推送长连接 '+(K.sse||0)+' · 近30s新建 '+(K.connNew||0))
+  +kpi('请求速率',(K.req||0)+'/分',(K.err||0)>0?'var(--warn)':'var(--ok)','5xx '+(K.err||0)+' · 慢请求 '+(K.slow||0))
+  +kpi('处理耗时 p95',(K.p95||0)+'ms',(K.p95||0)>(PR.p95Thr||800)?'var(--warn)':'var(--ok)','p50 '+(K.p50||0)+'ms · 告警线 '+(PR.p95Thr||800)+'ms')
+  +'</div>';
+ h+='<div class="card" style="margin-bottom:10px;border-left:3px solid '+lvlC+'"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><b style="font-size:13px">📊 服务网络压力</b><span style="font-size:22px;font-weight:800;color:'+lvlC+'">'+(PR.score||0)+'</span><span class="tag" style="font-size:11px;background:'+lvlC+'22;color:'+lvlC+'">'+_esc(PR.lvl||'')+'</span><span style="font-size:12px;color:var(--sub)">'+_esc(PR.why||'')+'</span></div>'
+  +'<div style="display:flex;gap:4px;margin-top:8px;height:10px;border-radius:5px;overflow:hidden">'+(PR.parts||[]).map((x,i)=>'<div title="'+_esc(x[0])+' '+x[1]+'分" style="flex:'+Math.max(1,x[1])+';background:'+['#515bd4','#00897b','#e07000','#e53935','#7c86e8'][i%5]+'"></div>').join('')+'</div>'
+  +'<div style="font-size:10.5px;color:var(--sub);margin-top:4px">'+(PR.parts||[]).map(x=>_esc(x[0])+' '+x[1]).join(' · ')+'（权重：带宽30/请求20/耗时25/服务器自身15/错误10；四档 &lt;25轻载 &lt;50正常 &lt;75偏高 ≥75过载）</div></div>';
+ h+='<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(340px,1fr));margin-bottom:10px">'
+  +'<div class="card"><b style="font-size:13px">📈 进/出带宽（近1小时 · 30秒粒度）</b>'+ndChart(cv)+'</div>'
+  +'<div class="card"><b style="font-size:13px">📶 请求速率与慢请求（近1小时）</b>'+ndReqChart(cv)+'</div></div>';
+ const devs=j.devices||[];
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">📱 在线设备（'+devs.length+' 台，按最近活跃排序）</b><div style="overflow:auto;margin-top:6px"><table style="width:100%;font-size:12px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">设备</th><th>类型</th><th>IP</th><th>账号</th><th>会话数</th><th>最近活跃</th></tr></thead><tbody>'
+  +(devs.length?devs.map(d=>{const ago=Math.max(0,Math.round((Date.now()-(d.lastSeen||0))/1000));const as=ago<60?ago+'秒前':ago<3600?Math.round(ago/60)+'分钟前':Math.round(ago/3600)+'小时前';return '<tr style="border-top:1px solid var(--line)"><td class="mono" style="padding:4px;font-size:11px">'+_esc(d.id)+'</td><td>'+(d.kind==='pda'?'<span class="tag t-a" style="font-size:10.5px">PDA</span>':'<span class="tag t-d" style="font-size:10.5px">网页</span>')+'</td><td class="mono" style="font-size:11px">'+_esc(d.ip||'-')+'</td><td>'+_esc(d.name||'-')+'</td><td>'+d.users+'</td><td style="color:'+(ago<300?'var(--ok)':'var(--sub)')+'">'+as+'</td></tr>'}).join(''):'<tr><td colspan="6" style="color:var(--sub);padding:8px">当前无活跃会话</td></tr>')
+  +'</tbody></table></div><div style="font-size:10.5px;color:var(--sub);margin-top:4px">口径：12小时内有请求的会话视为在线（滑动续期）；同设备多账号合并计1台。</div></div>';
+ const SA=j.slowApi||{},sl=[...(SA.local||[]).map(x=>({...x,g:'本地'})),...(SA.ext||[]).map(x=>({...x,g:'外部'}))].sort((a,b)=>b.p95-a.p95).slice(0,8);
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🐢 最慢接口 TOP8（p95≥50ms）</b><div style="overflow:auto;margin-top:6px"><table style="width:100%;font-size:12px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">接口</th><th>归属</th><th>次数</th><th>p95</th><th>均值</th><th>最大</th></tr></thead><tbody>'
+  +(sl.length?sl.map(x=>'<tr style="border-top:1px solid var(--line)"><td class="mono" style="padding:4px;font-size:11px">'+_esc(x.p)+'</td><td>'+(x.g==='本地'?'<span class="tag t-x" style="font-size:10.5px">本地·真信号</span>':'<span class="tag t-a" style="font-size:10.5px">外部·含对方系统</span>')+'</td><td>'+x.n+'</td><td style="color:'+(x.p95>800?'var(--bad)':'var(--warn)')+'">'+x.p95+'ms</td><td>'+x.avg+'ms</td><td>'+x.max+'ms</td></tr>').join(''):'<tr><td colspan="6" style="color:var(--sub);padding:8px">近段无慢接口样本</td></tr>')
+  +'</tbody></table></div></div>';
+ const probes=j.probes||[],pok=probes.filter(x=>x.ok).length;
+ h+='<div class="card" style="margin-bottom:10px"><b style="font-size:13px">🔗 出口连通矩阵（'+pok+'/'+probes.length+' 通 · TCP握手实测）</b><div style="overflow:auto;margin-top:6px"><table style="width:100%;font-size:12px"><thead><tr style="color:var(--sub);text-align:left"><th style="padding:3px 4px">目标</th><th>地址</th><th>状态</th><th>握手</th></tr></thead><tbody>'
+  +probes.slice().sort((a,b)=>(/^172\.25\./.test(b.ip)?1:0)-(/^172\.25\./.test(a.ip)?1:0)).map(x=>'<tr style="border-top:1px solid var(--line)"><td style="padding:4px">'+_esc(x.name||x.id||'')+'</td><td class="mono" style="font-size:11px">'+_esc(x.ip)+':'+x.port+'</td><td>'+(x.ok?'<span class="tag t-d" style="font-size:10.5px">✅ 通</span>':'<span class="tag t-x" style="font-size:10.5px">❌ '+_esc(x.err||'不通')+'</span>')+'</td><td>'+(x.ok?x.ms+'ms':'-')+'</td></tr>').join('')
+  +'</tbody></table></div><div style="font-size:10.5px;color:var(--sub);margin-top:4px">172.25.x=总部服务器置顶；探测目标全部来自台账白名单，30秒缓存。</div></div>';
+ h+='<details class="card" style="margin-bottom:10px"><summary style="cursor:pointer;font-size:13px;font-weight:700">🗂 网络台账与拓扑（'+((NEJ&&NEJ.profile&&NEJ.profile.devices)||[]).length+' 台设备 · 点击展开）</summary><div id="ndLedger" style="margin-top:8px"><button class="pill" onclick="ndLoadLedger(this)">加载台账</button></div></details>';
+ h+='<div style="font-size:10.5px;color:var(--sub);margin-bottom:10px;line-height:1.7">口径说明：带宽=本服务进程实测字节速率（同机其他程序流量不计）；「处理耗时」为服务侧请求耗时，跨网 RTT 需设备端 ping 实测，本页不假造；全部统计存内存，服务重启清零。</div>';
  $('#main').innerHTML=h;}
-async function netRefresh(btn){if(btn)btn.disabled=true;try{const j=await api('/api/netenv?refresh=1');if(j.ok){NEJ=j;netRender(j);T('✅ 已重新体检',1)}else T('❌ '+(j.msg||'失败'))}catch(_){T('体检失败')}if(btn)btn.disabled=false}
+async function ndLoadLedger(btn){const box=$('#ndLedger');if(!box)return;if(btn)btn.disabled=true;
+ try{const j=NEJ&&NEJ.profile?NEJ:await api('/api/netenv');if(!j.ok){box.innerHTML='<span style="color:var(--warn)">'+_esc(j.msg||'加载失败')+'</span>';if(btn)btn.disabled=false;return}
+  NEJ=j;netLedgerRender(j,box);const dt=box.closest('details');if(dt)dt.open=true; // ㊹v359 台账渲染进折叠容器，设备总览不动
+ }catch(e){box.innerHTML='<span style="color:var(--warn)">台账加载失败</span>';if(btn)btn.disabled=false}}
 const srNet=srMake((s)=>pgNet(s));
 async function pgAdmin(){const _af=(U&&U.features)||{};if('page.admin' in _af?_af['page.admin']!==true:U.role!='admin'){$('#main').innerHTML='<div class="card" style="color:var(--sub)">仅管理员可见</div>';return} // ㉖v321 接 page.admin 键（文案保留）；键缺失回落角色规则
  $('#main').innerHTML=`<div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));margin-bottom:12px"><button class="pill" id="a_ops">📜 活动流</button><button class="pill" id="a_errlog">📟 设备异常</button><button class="pill" id="a_syserr">🧯 系统错误</button><button class="pill" id="a_users">👥 用户管理</button><button class="pill" id="a_perm">🔑 权限矩阵</button><button class="pill" id="a_health">💚 系统健康</button><button class="pill" id="a_params">🎛 参数配置</button><button class="pill" id="a_pub">📦 发布台</button><button class="pill" id="a_dev">📱 设备</button><button class="pill" id="a_agvw">🔐 WMAS 凭证</button><button class="pill" id="a_exlog">🧾 异常日志</button></div><div id="abody">加载中…</div>`;

@@ -277,6 +277,7 @@ function reqMark(ms, code) { // 请求打点（send 出口统一调用，零侵�
   const m = Math.floor(Date.now() / 60000);
   if (m !== _reqAgg.m) { if (_reqAgg.m) _reqHist.push(Object.assign({}, _reqAgg)); while (_reqHist.length > 60) _reqHist.shift(); _reqAgg = { m, n: 0, err: 0, slow: 0, maxMs: 0 }; }
   _reqAgg.n++; if (code >= 500) _reqAgg.err++; if (ms > 2000) _reqAgg.slow++; if (ms > _reqAgg.maxMs) _reqAgg.maxMs = ms;
+  try { netLatMark(ms); } catch (_) {} // ㊹v359 网络监测30s耗时桶（旁路，不影响原分钟聚合）
 }
 let _diskGb = { v: -1, at: 0 }; // 磁盘剩余缓存：5 分钟内复用，防连点健康面板反复探测
 function diskFreeGB() { // 数据盘剩余空间。Node≥19 原生 statfsSync（Windows 支持，无编码坑）；老版本回退 fsutil（GBK 输出需解码，故仅作兜底）
@@ -830,6 +831,43 @@ function perfPersistQ() { if (!_perf.curve.length) return; if (Date.now() - (_pe
 process.on('exit', perfPersist); // 退出补存：测试/重启场景曲线不丢（同步小写，exit 钩子合法）
 try { process.on('SIGTERM', () => { try { perfPersist(); } catch (_) {} process.exit(0); }); } catch (_) {} // ㉖v302 看门狗/nssm 停止=SIGTERM：默认直接杀进程不跑 exit 钩子=曲线必丢；注册后先存曲线再退（对 db 无额外影响——默认行为本来就是立即死，这里只会多存不多丢）
 function perfSummary() { const c = _perf.curve; let pk = 0, pkAt = 0, wSum = 0; for (const x of c) { const v = Math.max(Number(x.mx) || 0, Number(x.p99) || 0); if (v > pk) { pk = v; pkAt = x.at } wSum += Number(x.w) || 0; } return { n: c.length, winMin: Math.round(c.length / 2), pk, pkAt, wSum, pov: _perf.pov, attrSave: _perf.attrSave, attrOther: _perf.attrOther, peak: _perf.peak, peakAt: _perf.peakAt }; } // 摘要口径（health/面板/快照共用）：winMin=曲线覆盖分钟数，pk=窗内最坏拍，wSum=窗内大阻塞落盘次数
+// ===== ㊹v359 服务器设备视角网络监测：进/出字节、TCP连接、请求速率/耗时曲线、压力分（纯内存环，不写 db.json，重启清零如实标注）=====
+const _netIO = { since: Date.now(), inB: 0, outB: 0, conn: 0, connNew: 0, connTot: 0, curve: [], _pi: 0, _po: 0, _pc: 0, _pr: null, _lat: [], last: null }; // 字节累计+30s差分曲线（120点=1小时窗，与 perfCurve 同范式）
+function netIoIn(n) { try { if (n > 0) _netIO.inB += n; } catch (_) {} } // 上行字节（createServer 入口 req data 旁路累计）
+function netIoOut(n) { try { if (n > 0) _netIO.outB += n; } catch (_) {} } // 下行字节（res.write/end 包装统一累计，覆盖 JSON/HTML/SSE/文件全部出口）
+function netLatMark(ms) { try { if (!(ms >= 0)) return; const m = Math.floor(Date.now() / 30000); if (!_netIO._lat.length || _netIO._lat[_netIO._lat.length - 1].m !== m) { _netIO._lat.push({ m, a: [] }); if (_netIO._lat.length > 120) _netIO._lat.shift(); } const b = _netIO._lat[_netIO._lat.length - 1].a; b.push(ms); if (b.length > 4000) b.shift(); } catch (_) {} } // 30s桶请求耗时样本（每桶cap4000防内存膨胀）
+function _netPctl(a, q) { if (!a.length) return 0; const s = a.slice().sort((x, y) => x - y); return Math.round(s[Math.min(s.length - 1, Math.floor(s.length * q))]); }
+function netIoTick() { // 30秒一拍：字节差分成速率+请求桶结算；首拍只建基线不出速率（同 netFails 跃变范式，防启动瞬间假尖峰）
+  try {
+    const now = Date.now();
+    if (_netIO._pr === null) { _netIO._pi = _netIO.inB; _netIO._po = _netIO.outB; _netIO._pc = _netIO.connTot; _netIO._pr = now; return; }
+    const sec = Math.max(1, (now - _netIO._pr) / 1000);
+    const curM = Math.floor(now / 30000);
+    const bk = _netIO._lat.filter((x) => x.m < curM); // 未收口的当前桶不出数（半桶假低）
+    const la = []; for (const x of bk) for (const v of x.a) la.push(v);
+    const rm = (typeof _reqAgg !== 'undefined' && _reqAgg.m) ? _reqAgg : { n: 0, err: 0, slow: 0 };
+    const pt = { at: now, inK: Math.round((_netIO.inB - _netIO._pi) / sec / 1024 * 10) / 10, outK: Math.round((_netIO.outB - _netIO._po) / sec / 1024 * 10) / 10, conn: _netIO.conn, connNew: _netIO.connTot - _netIO._pc, req: rm.n, err: rm.err, slow: rm.slow, p50: _netPctl(la, 0.5), p95: _netPctl(la, 0.95) };
+    _netIO.curve.push(pt); if (_netIO.curve.length > 120) _netIO.curve.shift();
+    _netIO._pi = _netIO.inB; _netIO._po = _netIO.outB; _netIO._pc = _netIO.connTot; _netIO._pr = now; _netIO.last = pt;
+  } catch (_) {}
+}
+setInterval(netIoTick, 30000).unref();
+function netPress() { // 综合压力分：带宽30%+请求20%+耗时25%+事件循环15%+错误10%（方案默认权重，用户拍板）；四档 轻载<25/正常<50/偏高<75/过载≥75
+  const p = P(); const last = _netIO.last || { inK: 0, outK: 0, req: 0, err: 0, p95: 0 };
+  const capKB = Math.max(1, Number(p.netCapMbps) || 100) * 1024 / 8; // Mbps→KB/s
+  const util = Math.max(last.inK, last.outK) / capKB;
+  const base = Math.max(1, Number(p.netReqBase) || 60);
+  const thr = Math.max(50, Number(p.netP95Ms) || 800);
+  let elP99 = 0; try { const c = _perf.curve; if (c.length) elP99 = Number(c[c.length - 1].p99) || 0; } catch (_) {}
+  const errR = last.req > 0 ? last.err / last.req : 0;
+  const sBw = Math.min(1, util) * 30, sReq = Math.min(1, last.req / (base * 3)) * 20, sLat = Math.min(1, last.p95 / (thr * 2)) * 25, sEl = Math.min(1, elP99 / 600) * 15, sErr = Math.min(1, errR * 10) * 10;
+  const score = Math.round(sBw + sReq + sLat + sEl + sErr);
+  const parts = [['带宽', sBw], ['请求量', sReq], ['响应耗时', sLat], ['服务器自身', sEl], ['错误率', sErr]].sort((a, b) => b[1] - a[1]);
+  const lvl = score >= 75 ? '过载' : score >= 50 ? '偏高' : score >= 25 ? '正常' : '轻载';
+  let why = '各项均在低位，服务网络轻载';
+  if (score >= 25) why = '主要压力来自「' + parts[0][0] + '」' + (parts[0][0] === '服务器自身' ? '（事件循环p99=' + elP99 + 'ms，慢在服务进程不在链路）' : parts[0][0] === '带宽' ? '（链路利用率' + Math.round(util * 100) + '%）' : parts[0][0] === '响应耗时' ? '（p95=' + last.p95 + 'ms）' : parts[0][0] === '错误率' ? '（5xx率' + Math.round(errR * 100) + '%）' : '（' + last.req + ' 请求/分，基线' + base + '）');
+  return { score, lvl, why, util: Math.round(util * 1000) / 10, capMbps: Number(p.netCapMbps) || 100, p95Thr: thr, elP99, errR: Math.round(errR * 1000) / 10, parts: parts.map((x) => [x[0], Math.round(x[1])]) };
+}
 // ②接口耗时统计：按路径记近200次的 max/p95/avg（send 处打点），健康面板可看"哪个接口慢"
 const _apiStat = {}; // path → {ring:[], n, max}
 function apiStatMark(p, ms) {
@@ -3635,6 +3673,9 @@ function reqItemsSuggestText(r) {
 }
 // ---- ㉖B8 运营参数：调度/通知/告警阈值集中可调，服务器端统一取值（改完即时生效）----
 const PARAMS = {
+  netCapMbps:     { grp: '网络监测', name: '链路容量口径', unit: 'Mbps', min: 1, max: 10000, d: 100, tip: '㊹v359 网络环境页带宽利用率的分母：本机接入链路的标称容量。有线千兆口填1000；Wi-Fi接入按实际协商速率填（如100/300）。只影响利用率展示与压力分带宽项，不影响任何传输行为。即时生效' },
+  netP95Ms:       { grp: '网络监测', name: '响应耗时告警线', unit: '毫秒', min: 50, max: 10000, d: 800, tip: '㊹v359 请求处理耗时p95超此值=压力分耗时项开始计分（2倍此值封顶）。局域网正常p95应<200ms；弱网Wi-Fi现场可放宽。即时生效' },
+  netReqBase:     { grp: '网络监测', name: '请求速率基线', unit: '次/分', min: 1, max: 10000, d: 60, tip: '㊹v359 日常每分钟请求数的参考基线：压力分请求量项按 当前/3倍基线 计分。现场设备多可上调。即时生效' },
   pollSec:        { grp: '调度节奏', name: 'RCS轮询间隔', unit: '秒', min: 1, max: 300, d: 20, tip: '站台/车辆/任务刷新频率，越小越实时但越吃RCS负载（1秒=近实时，注意RCS侧压力）' },
   carYawOfs:      { grp: '调度节奏', name: '地图车头偏移', unit: '度', min: 0, max: 270, d: 180, enum: [0, 90, 180, 270], enumLabels: { 0: '0°·画真实航向', 90: '90°·横装校正', 180: '180°·与RCS一致(默认)', 270: '270°·横装校正' }, tip: '㉖v191 两端地图车头对齐RCS官方图：RCS图标=上报航向再转180°（现场11-15实锤两端与RCS反向；轨迹验证上报yaw=物理车头，AGV06直行15样本偏差仅1.1°）。默认180与RCS一致；若现场核对实车发现反了改0（画真实航向）；90/270=厂商图标横装时校正' },
   uiRefreshSec:   { grp: '界面刷新', name: '指挥舱页面刷新', unit: '秒', min: 1, max: 600, d: 30, tip: '网页指挥舱各页(车辆/交管/队列/看板等)自动拉取间隔；数据新鲜度受RCS轮询节律限制，设小于轮询间隔时以轮询为准' },
@@ -3779,10 +3820,10 @@ function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { cons
 // ㉜v322b 参数风险分级（服务端单一来源，前端只消费不自行判定）：
 //   safe=日常档：只影响界面/通知/留存/告警提醒，改错不改变物理调度与账务；
 //   core=核心档：调度节奏/策略/领料闸门/存储结构/看门狗/落盘引擎/推送凭证/统计口径，改错可致停产或丢账。
-const PARAM_SAFE_GRPS = ['界面刷新', '通知治理', '数据保留', '告警阈值'];
+const PARAM_SAFE_GRPS = ['界面刷新', '通知治理', '数据保留', '告警阈值', '网络监测']; // ㊹v359 网络监测=纯展示口径（容量/告警线/基线），改错不改变传输与账务→日常档
 const paramRisk = (d) => (PARAM_SAFE_GRPS.includes((d && d.grp) || '') ? 'safe' : 'core');
 // 分组展示顺序单一来源：GET 随 groups 下发，前端按此渲染（旧前端写死顺序仍兼容，未知组自动追加）
-const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '性能治理', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置']; /* ㉞v330 性能治理组（数据保留之后） */
+const PARAM_GROUPS = ['调度节奏', '调度策略', '领料闸门', '领料转入货位', '告警阈值', '通知治理', '界面刷新', '数据保留', '性能治理', '网络监测', '看门狗', '存储引擎', '消息推送', '统计口径', '存储配置']; /* ㉞v330 性能治理组（数据保留之后）㊹v359 网络监测组 */
 // ㉖v100 出库/移仓判定：直调/转单成功后系统都落"出库单"，但业务上只有转入线边仓才算出库；
 // 转冷冲件仓等其他仓是仓间移仓（实物离开本库但非生产领用）。按去向名含关键词判定（关键词=参数 outWhKeys，逗号分隔）。
 // 去向为空的旧单保守按出库（不改 LL 转单既有口径）；判据只用于【统计与展示】，消账/防重/链路等物理动作不受影响。
@@ -5958,10 +5999,19 @@ function readBody(req) {
 }
 
 const server = http.createServer((req, res) => { // ㉖v97d 请求级上下文：留痕自动带"设备号+来源IP"，60个pushOps调用点零改动（异步链天然隔离，并发不串号）
+  // ㊹v359 网络监测埋点（纯旁路计数，不改响应内容）：上行=req data 字节；下行=包装 write/end 统一累计（JSON/HTML/SSE/文件全部出口一处覆盖）
+  try {
+    req.on('data', (c) => { try { netIoIn(c && c.length || 0); } catch (_) {} });
+    const _w = res.write.bind(res), _e = res.end.bind(res);
+    const _sz = (c) => { try { return c ? (Buffer.isBuffer(c) ? c.length : Buffer.byteLength(String(c))) : 0; } catch (_) { return 0; } };
+    res.write = function (c, a, b) { netIoOut(_sz(c)); return _w(c, a, b); };
+    res.end = function (c, a, b) { if (c && typeof c !== 'function') netIoOut(_sz(c)); return _e(c, a, b); };
+  } catch (_) {}
   // ㉖v97f 复核修正：handleReq 是 async——内部抛错变 rejected Promise，外层同步 try/catch 接不住（死代码）；
   // try 块之前的裸语句（new URL 等）一旦出错连接会悬挂不回包。兜底挂到 Promise 上才真正生效
   opsCtx.run({ ip: clientIp(req), dev: '' }, () => handleReq(req, res)).catch((e) => { try { logErr('CTX ' + (req.method || '') + ' ' + (req.url || '?'), e); } catch (_) {} try { if (!res.headersSent) send(res, 500, { ok: false, msg: '服务器错误：' + e.message }); } catch (_) {} });
 });
+try { server.on('connection', (sock) => { _netIO.conn++; _netIO.connTot++; sock.on('close', () => { try { _netIO.conn = Math.max(0, _netIO.conn - 1); } catch (_) {} }); }); } catch (_) {} // ㊹v359 活跃TCP连接/累计新建计数（含SSE长连接）
 async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入（内部try/catch兜底不变）
   // ㉖v170 旧版 App 点「检查更新」报「接口不存在」的修复（必须在【URL 解析之前】做）：
   //   PDA 其它接口统一走 app_auth._req，那里有 base.replace(/\/+$/,'') 剥掉地址末尾斜杠；
@@ -6215,7 +6265,9 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
       res.write('retry: 5000\n\n');
       res.write('data: ' + JSON.stringify({ t: 'hello', at: new Date().toISOString() }) + '\n\n');
       sseSet.add(res);
-      req.on('close', () => sseSet.delete(res));
+      // ㊹v359 修复既有缺陷：原挂 req.on('close')——Node≥16 请求体读完即触发 req close（此时响应还活着），
+      // 订阅刚注册就被清掉，sseSet 恒空→实时推送广播从未送达任何订阅者。改挂 res.on('close')（连接真正断开才触发）。
+      res.on('close', () => sseSet.delete(res));
       return;
     }
 
@@ -8444,6 +8496,34 @@ return send(res, 200, {
         const force = url.searchParams.get('refresh') === '1';
         const live = await netenvProbe(force);
         return send(res, 200, { ok: true, profile: netenvProfile(), live, serverTime: Date.now() });
+      }
+      // ===== ㊹v359 服务器设备视角网络总览：进/出带宽、连接、在线设备、压力分（page.net 同口径；30s缓存；纯读内存环+会话，零落盘）=====
+      if (req.method === 'GET' && p === '/api/netdev') {
+        if (!canFeature(u, 'page.net')) return send(res, 403, { ok: false, msg: '网络环境仅管理员/仓管员可见' });
+        const now = Date.now();
+        if (!global._netdevCache || now - global._netdevCache.at > 30000) {
+          const last = _netIO.last || { inK: 0, outK: 0, req: 0, err: 0, slow: 0, p50: 0, p95: 0, connNew: 0 };
+          const sess = Object.values(db.sessions || {}).filter((s) => now - (s.lastSeen || 0) < SESSION_TTL_MS);
+          const devIds = new Set(sess.map((s) => s.dev).filter(Boolean));
+          const devs = [];
+          for (const id of devIds) {
+            const d = (db.devices || {})[id] || {};
+            const ss = sess.filter((s) => s.dev === id);
+            const uid = ss[0] && ss[0].userId; const uu = (db.users || []).find((x) => x.id === uid);
+            devs.push({ id, kind: d.kind || 'web', ip: d.ip || '', name: uu ? uu.name : '', users: ss.length, lastSeen: Math.max.apply(null, ss.map((s) => s.lastSeen || 0)) });
+          }
+          devs.sort((a, b) => b.lastSeen - a.lastSeen);
+          const kindN = { pda: 0, web: 0 }; for (const d of devs) kindN[d.kind === 'pda' ? 'pda' : 'web']++;
+          const rm = (typeof _reqAgg !== 'undefined' && _reqAgg.m) ? _reqAgg : { n: 0, err: 0, slow: 0, maxMs: 0 };
+          let slow = { ext: [], local: [] }; try { slow = apiStatSplit(50); } catch (_) { try { slow = { ext: [], local: apiStatTop() }; } catch (__) {} }
+          const live = await netenvProbe(false);
+          global._netdevCache = { at: now, data: {
+            id: { host: require('os').hostname(), port: Number(process.env.PORT) || 8099, upMin: Math.round(process.uptime() / 60), since: _netIO.since, nics: live.nics },
+            kpi: { inK: last.inK, outK: last.outK, conn: _netIO.conn, connNew: last.connNew || 0, sse: sseSet.size, devN: devs.length, pdaN: kindN.pda, webN: kindN.web, req: rm.n, err: rm.err, slow: rm.slow, p50: last.p50, p95: last.p95, inB: _netIO.inB, outB: _netIO.outB },
+            curve: _netIO.curve, reqHist: (typeof _reqHist !== 'undefined' ? _reqHist : []), press: netPress(), devices: devs.slice(0, 60), slowApi: slow, probes: live.probes, probeAt: live.at,
+          } };
+        }
+        return send(res, 200, Object.assign({ ok: true, serverTime: global._netdevCache.at }, global._netdevCache.data)); // ㊹v359 serverTime=缓存生成时刻（30s窗内稳定，前端据此判数据新鲜度）
       }
       // ===== ㉖v52 分析报表：日/周/月（日=当天快照；周/月=日快照现场聚合；缺日标 missing，支持回填）=====
       if (req.method === 'GET' && p === '/api/report/analytics') {
