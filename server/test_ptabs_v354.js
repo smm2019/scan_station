@@ -18,8 +18,10 @@ const src = fs.readFileSync(HTML, 'utf8');
 // ===== H 结构锚 =====
 T('H1 骨架含页签栏容器', src.includes('<nav id="nav"></nav><div id="ptabs"></div><main id="main"></main>'), '');
 T('H2 页签栏样式存在', src.includes('#ptabs{display:none') && src.includes('#ptabs.on{display:flex}'), '');
-T('H3 go() 已开页签切回短路（不重渲染）', src.includes("if(_mainReal&&PT.views[TAB]&&PT.cur!==TAB){ptShow(TAB);ptRender();ptSave();return}"), '');
-T('H4 go() 首次进入建容器', src.includes('if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptRender();ptSave()}'), '');
+T('H3 go() 已开页签切回短路（先切显再改hash，不重渲染）', src.includes("if(_mainReal&&PT.views[TAB]&&PT.cur!==TAB){ptShow(TAB);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);ptSave();return}"), ''); // ㊵v354b 旧序hash在显示前触发→二次go覆盖现场/首击被吞，已修
+T('H4 go() 首次进入建容器（先建显再改hash）', src.includes('if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);ptSave()}'), '');
+T('H4b ptHash 回声计数助手存在（晚到旧目标回放核销）', src.includes('function ptHash(h){if((location.hash||\'\').slice(1)!=h){_ptHashN++;location.hash=\'#\'+h}}'), '');
+T('H4c ptGo 点当前页签=无操作（不重渲染不清输入）', src.includes('function ptGo(k){if(k===PT.cur)return;'), '');
 T('H5 showApp 启用代理并恢复页签清单', src.includes("if(!_mainReal){_mainReal=document.getElementById('main');ptLoad();ptProxy()}ptRender();"), '');
 T('H6 ptGo 前重过页面权限（收紧即时生效）', src.includes("if(k!=='me'&&!pageOk(k)){ptClose(k);T('⛔ 无权访问该页面，请联系管理员开通');return}"), '');
 T('H7 概览钉住不可关', src.includes("function ptClose(k){if(k==='dash')return"), '');
@@ -64,7 +66,7 @@ else {
   ctx.window = ctx; // window.$ 赋值落到 ctx
   vm.createContext(ctx);
   try {
-    vm.runInContext(seg + '\n;globalThis.__x={get PT(){return PT},PT_MAX,ptEnsure,ptShow,ptDrop,ptGo,ptClose,ptCloseOthers,ptRender,ptLoad,ptSave,ptProxy,ptView,setMainReal:(m)=>{_mainReal=m},getMainReal:()=>_mainReal};', ctx, { timeout: 5000 });
+    vm.runInContext(seg + '\n;globalThis.__x={get PT(){return PT},PT_MAX,ptEnsure,ptShow,ptDrop,ptGo,ptClose,ptCloseOthers,ptRender,ptLoad,ptSave,ptProxy,ptView,ptHash,getHashN:()=>_ptHashN,setHashN:(n)=>{_ptHashN=n},setMainReal:(m)=>{_mainReal=m},getMainReal:()=>_mainReal};', ctx, { timeout: 5000 });
     const X = ctx.__x;
     X.setMainReal(els.main);
     T('V0 PT 段沙箱执行成功', !!X, '');
@@ -107,7 +109,7 @@ else {
     ctx.pageOk = () => false;
     X.ptEnsure('flow'); X.ptShow('flow'); ctx.TAB = 'flow';
     let toasted = 0; ctx.T = () => { toasted++; };
-    X.ptGo('flow'); // 当前页自身 → 走 go() 原语义（go 内有守卫），沙箱记录
+    X.ptGo('flow'); // ㊵v354b 点当前页签=无操作（不再回落go重渲染）
     X.ptEnsure('ledger'); // 开新页后从别处切回 flow 应被拦
     X.ptShow('ledger'); ctx.TAB = 'ledger';
     X.ptGo('flow');
@@ -126,6 +128,17 @@ else {
     X.PT.list = ['dash', 'reqs']; X.ptRender();
     T('V16 页签栏单页隐藏多页显示', hideCls === '' && els.ptabs.className === 'on', '');
     T('V17 页签栏含关闭钮与清其他', els.ptabs.innerHTML.includes('ptClose') && els.ptabs.innerHTML.includes('ptCloseOthers'), '');
+
+    // ===== ㊵v354b 单击即切/不清现场/回声核销 =====
+    X.ptEnsure('dash'); X.ptShow('dash'); ctx.TAB = 'dash';
+    X.ptView('dash').innerHTML = '<b>typed-input-kept</b>';
+    ctx.__goCalled = null; const hn0 = X.getHashN();
+    X.ptGo('dash');
+    T('V18 ★点当前页签=无操作：不回落go、不重渲染、输入原样', ctx.__goCalled === null && X.ptView('dash').innerHTML === '<b>typed-input-kept</b>' && X.getHashN() === hn0, 'goCalled=' + ctx.__goCalled);
+    X.ptHash('reqs');
+    T('V19 ptHash 改地址并计回声数（供监听核销晚到回放）', ctx.location.hash === '#reqs' && X.getHashN() === hn0 + 1, 'hash=' + ctx.location.hash + ' n=' + X.getHashN());
+    X.ptHash('reqs');
+    T('V20 同值改地址不重复计数', X.getHashN() === hn0 + 1, 'n=' + X.getHashN());
   } catch (e) {
     T('V0 PT 段沙箱执行成功', false, e && e.message);
   }

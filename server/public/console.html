@@ -466,9 +466,8 @@ function go(t){t=String(t||'');const _s=t.indexOf('/');const _base=_s<0?t:t.slic
  if(TAB!=='me'&&!TABS.some(t=>t[0]===TAB)){go('dash');return} // ㉞v328 未知页签（旧缓存/怪hash）静默归位概览，不弹无权不渲染undefined
  if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');if(TAB!=='dash'){go('dash');return}TAB='dash'} // ㉖v321 页面守卫：与服务端 page.* 键同口径，深链/命令面板/前进后退统一拦
  if(TAB==='agv'&&_sub&&AGVKEY[_sub])AGVTAB=AGVKEY[_sub][1]; // 深链指定子页；无子页则沿用上次所在页（保险①）
- if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);
- if(_mainReal&&PT.views[TAB]&&PT.cur!==TAB){ptShow(TAB);ptRender();ptSave();return} // ㊵v354 已开页签切回=只换显示不重渲染：筛选/输入/滚动现场原样保留
- if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptRender();ptSave()} // ㊵v354 进入本页：建/显本标签容器（同页重进=按原语义重渲染，渲染经 $ 代理落入本容器）
+ if(_mainReal&&PT.views[TAB]&&PT.cur!==TAB){ptShow(TAB);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);ptSave();return} // ㊵v354b 已开页签切回=先原子切显再改hash再重绘（v354旧序hashchange在显示前触发会二次go覆盖现场/首击无效）；不重渲染保留筛选/输入/滚动
+ if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);ptSave()} // ㊵v354b 进入本页：先建/显容器再改hash重绘（同页重进=按原语义重渲染，渲染经 $ 代理落入本容器）
  const _p=({dash:pgDash,me:pgMe,reqs:pgReqs,short:pgShort,queue:pgQueue,ledger:pgLedger,ctn:pgCtn,parts:pgParts,proj:pgProj,flow:pgFlow,inv:pgInv,fix:pgFix,insp:pgInsp,agv:pgAgv,rpt:pgRpt,ana:pgAna,exp:pgExp,dict:pgDict,trace:pgTrace,fool:pgFool,net:pgNet,admin:pgAdmin})[TAB]();if(_p&&_p.catch)_p.catch((e)=>{try{$('#main').innerHTML='<div class="card" style="color:var(--warn)">加载失败：'+(e&&e.message?_esc(String(e.message)):'网络问题或服务未重启')+'　<button class="pill" onclick="go(\''+TAB+'\')">重试</button></div>'}catch(_){}})}
 function navBadge(n){const b=document.querySelector('#nav button');if(!b)return;let bd=b.querySelector('.navbd');if(n>0){if(!bd){bd=document.createElement('span');bd.className='navbd';b.appendChild(bd)}bd.textContent=n>9?'9+':n}else if(bd)bd.remove()}
 // ===== ㊵v354 页内多页签：打开的功能页并排挂页签栏，每个页签独立容器保留现场（筛选/输入/滚动/展开态），切回不重渲染 =====
@@ -481,13 +480,18 @@ function ptName(k){const t=TABS.find(x=>x[0]===k);return t?t[1]:(k==='me'?'👤 
 const PT_FWD='innerHTML scrollTop scrollHeight clientHeight scrollLeft querySelector querySelectorAll appendChild insertBefore removeChild contains children firstChild lastChild firstElementChild lastElementChild childElementCount';
 function ptProxy(){const m=_mainReal;if(!m||m._ptOn)return;m._ptOn=1;const get=(t,p)=>{const v=PT.views[PT.cur];const src=(v&&PT_FWD.split(' ').includes(p))?v:t;const x=src[p];return typeof x==='function'?x.bind(src):x};const set=(t,p,val)=>{const v=PT.views[PT.cur];const src=(v&&p==='innerHTML')?v:t;src[p]=val;return true};window.$=(s)=>s==='#main'?new Proxy(m,{get,set}):document.querySelector(s)}
 function ptView(k){k=k||PT.cur;return PT.views[k]||null}
+let _ptHashN=0; // ㊵v354b 程序改hash的回声计数：快速连切时晚到的hashchange是旧目标回放，会把页面切回去/吞掉首击——凡自己改的hash，其事件一律核销不处理
+function ptHash(h){if((location.hash||'').slice(1)!=h){_ptHashN++;location.hash='#'+h}}
 function ptEnsure(k){if(PT.views[k])return PT.views[k];const d=document.createElement('div');d.className='pview';d.dataset.pt=k;d.style.display='none';_mainReal.appendChild(d);PT.views[k]=d;if(!PT.list.includes(k)){PT.list.push(k);if(PT.list.length>PT_MAX){const old=PT.list.find(x=>x!==k&&x!=='dash'&&x!==PT.cur);if(old)ptDrop(old)}}return d}
 function ptDrop(k){const v=PT.views[k];if(v)v.remove();delete PT.views[k];PT.list=PT.list.filter(x=>x!==k)}
 function ptShow(k){for(const x in PT.views)PT.views[x].style.display=(x===k?'':'none');PT.cur=k}
 function ptSave(){try{sessionStorage.setItem('ck_ptabs',JSON.stringify(PT.list))}catch(_){}}
 function ptLoad(){try{const a=JSON.parse(sessionStorage.getItem('ck_ptabs')||'null');if(Array.isArray(a)&&a.length){PT.list=a.filter(k=>k==='dash'||k==='me'||TABS.some(t=>t[0]===k)).slice(0,PT_MAX);if(!PT.list.includes('dash'))PT.list.unshift('dash')}}catch(_){}}
 function ptRender(){const bar=document.getElementById('ptabs');if(!bar)return;if(!U||document.getElementById('app').classList.contains('hide')){bar.className='';bar.innerHTML='';return}bar.className=PT.list.length>1?'on':'';bar.innerHTML=PT.list.map(k=>`<span class="pt${k===PT.cur?' on':''}" onclick="ptGo('${k}')">${ptName(k)}${k==='dash'?'':`<i title="关闭页签" onclick="event.stopPropagation();ptClose('${k}')">✕</i>`}</span>`).join('')+(PT.list.length>1?'<span class="ptclr" onclick="ptCloseOthers()" title="只保留当前页和概览">清其他</span>':'')}
-function ptGo(k){if(k===PT.cur||!PT.views[k]){go(k);return}if(k!=='me'&&!pageOk(k)){ptClose(k);T('⛔ 无权访问该页面，请联系管理员开通');return}TAB=k;ptShow(k);if((location.hash||'').slice(1)!=agvCurHash())location.hash='#'+agvCurHash();UiTune.renderNav();UiTune.enter(k);ptRender();ptSave()}
+function ptGo(k){if(k===PT.cur)return; // ㊵v354b 点当前页签=无操作（旧版回落go()整页重渲染，输入/筛选被清）
+ if(!PT.views[k]){go(k);return} // 刷新后记忆页签尚未加载→点它补加载（go建容器+取数）
+ if(k!=='me'&&!pageOk(k)){ptClose(k);T('⛔ 无权访问该页面，请联系管理员开通');return}
+ TAB=k;ptShow(k);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(k);ptRender();ptSave()} // ㊵v354b 先切显再改hash再重绘：单击即切，自有hash回声被核销不回放
 function ptClose(k){if(k==='dash')return;const wasCur=(k===PT.cur);ptDrop(k);if(wasCur){const nx=PT.list.slice().reverse().find(x=>x!==k&&PT.views[x]);if(nx)ptGo(nx);else go('dash')}else{ptRender();ptSave()}}
 function ptCloseOthers(){for(const k of PT.list.slice())if(k!=='dash'&&k!==PT.cur)ptDrop(k);ptRender();ptSave()}
 // ===== ㉖v52 静默刷新调度器：后台照常取数，前台不打扰 =====
@@ -514,7 +518,8 @@ function srMake(fn){return async function(){if(!srQuiet())return;SR.busy++;const
 const srFlow=srMake((s)=>flowGo(s)),srLed=srMake((s)=>ledList(s)),srQueue=srMake((s)=>qLoad(s)),srCtn=srMake(()=>ctTick()),srPipe=srMake(()=>loadPipe()),srBoard=srMake(()=>loadBoard()),srQ=srMake(()=>loadQ()),srCars=srMake(()=>loadCars()),srTraf=srMake(()=>loadTraf()),srEv=srMake(()=>loadEv()),srInsp=srMake(()=>loadInsp()),srDash=srMake((s)=>pgDash(s)),srEff=srMake(()=>loadEff(1));
 // ㉖v113 深链与前进/后退：一级页变化走 go()；仅在指挥舱内换二级页时走 agvTab()，
 // 否则每点一个子标签都会整页重渲（工具栏、热力开关、大屏状态全被重置，还会重复取数）
-window.addEventListener('hashchange',()=>{const h=(location.hash||'').slice(1);if(!U||!h)return;
+window.addEventListener('hashchange',()=>{if(typeof _ptHashN!=='undefined'&&_ptHashN>0){_ptHashN--;return} // ㊵v354b 程序改hash的回声（含快速连切的晚到旧目标回放）一律核销，只响应真前进/后退/外部深链
+ const h=(location.hash||'').slice(1);if(!U||!h)return;
  const s=h.indexOf('/');const base=s<0?h:h.slice(0,s);const sub=s<0?'':h.slice(s+1);
  if(base==='agv'&&base===TAB){if(sub&&AGVKEY[sub]&&AGVKEY[sub][1]!==AGVTAB)agvTab(sub);return}
  if(base!==TAB)go(h)});
