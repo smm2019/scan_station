@@ -19,14 +19,14 @@ const src = fs.readFileSync(HTML, 'utf8');
 T('H1 骨架含页签栏容器', src.includes('<nav id="nav"></nav><div id="ptabs"></div><main id="main"></main>'), '');
 T('H2 页签栏样式存在', src.includes('#ptabs{display:none') && src.includes('#ptabs.on{display:flex}'), '');
 T('H3 go() 已开页签切回短路（先切显再改hash，不重渲染）', src.includes("if(_mainReal&&PT.views[TAB]&&PT.cur!==TAB){ptShow(TAB);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);ptSave();return}"), ''); // ㊵v354b 旧序hash在显示前触发→二次go覆盖现场/首击被吞，已修
-T('H4 go() 首次进入建容器（先建显再改hash）', src.includes('if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);ptSave()}'), '');
+T('H4 go() 首次进入建容器（先建显再改hash）', src.includes('if(_mainReal){ptEnsure(TAB);ptShow(TAB);ptHash(agvCurHash());UiTune.renderNav();UiTune.enter(TAB);navBadge(window._lastRed||0);ptSave();_ptRun=TAB}'), ''); // ㊵v359c 行尾追加执行窗标记，前缀语义不变
 T('H4b ptHash 回声计数助手存在（晚到旧目标回放核销）', src.includes('function ptHash(h){if((location.hash||\'\').slice(1)!=h){_ptHashN++;location.hash=\'#\'+h}}'), '');
 T('H4c ptGo 点当前页签=无操作（不重渲染不清输入）', src.includes('function ptGo(k){if(k===PT.cur)return;'), '');
 T('H5 showApp 启用代理并恢复页签清单', src.includes("if(!_mainReal){_mainReal=document.getElementById('main');ptLoad();ptProxy()}ptRender();"), '');
 T('H6 ptGo 前重过页面权限（收紧即时生效）', src.includes("if(k!=='me'&&!pageOk(k)){ptClose(k);T('⛔ 无权访问该页面，请联系管理员开通');return}"), '');
 T('H7 概览钉住不可关', src.includes("function ptClose(k){if(k==='dash')return"), '');
 T('H8 页签清单落 sessionStorage（每标签独立）', src.includes("sessionStorage.setItem('ck_ptabs',JSON.stringify(PT.list))"), '');
-T('H9 $ 代理只劫持 #main，其余选择器原样', src.includes("window.$=(s)=>{if(s!=='#main')return document.querySelector(s);const pr=new Proxy(m,{get,set});pr._ptV=PT.views[PT.cur]||null;return pr}"), ''); // ㊵v359b 改为调用时绑定容器（v354旧三元式已废，语义不变：只劫持#main）
+T('H9 $ 代理只劫持 #main，其余选择器原样', src.includes("window.$=(s)=>{if(s!=='#main')return document.querySelector(s);const pr=new Proxy(m,{get,set});pr._ptV=PT.views[_ptRun||PT.cur]||null;return pr}"), ''); // ㊵v359c 绑定优先执行窗标记（v359b调用时绑定语义保留，语义不变：只劫持#main）
 T('H10 静默刷新滚动枚举直连当前页容器（不走代理）', src.includes("if(typeof PT!=='undefined'&&PT&&PT.views&&PT.cur)r=PT.views[PT.cur]||null"), '');
 T('H11 renderNav 联动页签栏重绘', src.includes("if (typeof ptRender === 'function') ptRender()"), '');
 // v353 会话锚不被破坏
@@ -34,9 +34,16 @@ T('H12 v353 每标签会话锚仍在', src.includes("let TK=sessionStorage.getIt
 // perm_v321 H5 守卫锚不被破坏
 T('H13 v321 go() 页面守卫锚仍在', src.includes("if(TAB!=='me'&&!pageOk(TAB)){T('⛔ 无权访问该页面，请联系管理员开通');"), '');
 // ===== ㊵v359b 异步渲染串页修复锚（pgParts先await再写#main，切页后晚到写入曾落进别页签）=====
-T('H14 v359b 代理调用时绑定容器（getter/setter 认 t._ptV）', src.includes('const v=t._ptV||PT.views[PT.cur]') && src.includes('pr._ptV=PT.views[PT.cur]||null;return pr'), '');
+T('H14 v359b 代理调用时绑定容器（getter/setter 认 t._ptV）', src.includes('const v=t._ptV||PT.views[PT.cur]') && src.includes('pr._ptV=PT.views[_ptRun||PT.cur]||null;return pr'), ''); // ㊵v359c 绑定式升级执行窗，getter锚不变
 T('H15 v359b ptShow 只挂当前页、隐藏页摘出文档', src.includes("if(x===k){v.style.display='';if(!v.parentNode&&_mainReal)_mainReal.appendChild(v)}else{v.style.display='none';if(v.parentNode)v.remove()}"), '');
 T('H16 v359b ptEnsure 新建容器只登记不挂载', src.includes("d.style.display='none';PT.views[k]=d;") && !src.includes("d.style.display='none';_mainReal.appendChild(d);PT.views[k]=d;"), '');
+// ===== ㊵v359c 串页第二通道根治锚（await后重新调$()写整页：执行窗标记+晚到路由+切走清空+空容器补渲）=====
+T('H17 v359c 执行窗/最近渲染页标记与 setter 晚到路由', src.includes('let _ptRun=null,_ptLastK=null;') && src.includes('if(!v)v=PT.views[_ptRun||_ptLastK||PT.cur]') && src.includes('_ptLastK=v.dataset.pt'), '');
+T('H18 v359c ptStale 命中清空容器（切走不留灰骨架）', src.includes("function ptStale(k){if(!(_mainReal&&PT.cur!==k&&PT.views[k]))return false;PT.views[k].innerHTML='';return true}"), '');
+T('H19 v359c ptGo 空容器自动补渲 + ptRefill 执行窗', src.includes('if(!PT.views[k].innerHTML)ptRefill(k)') && src.includes('_ptRun=k;try{const p=f();if(p&&p.catch)p.catch(()=>{})}finally{Promise.resolve().then(()=>{if(_ptRun===k)_ptRun=null})}'), '');
+T('H20 v359c go() 进入置执行窗、微任务按发起页清、失败提示页绑', src.includes('ptSave();_ptRun=TAB}') && src.includes('const _pk=TAB;') && src.includes('Promise.resolve().then(()=>{if(_ptRun===_pk)_ptRun=null})') && src.includes('if(_mainReal&&PT.cur!==_pk)return;'), '');
+T('H21 v359c ptDrop 清路由标记（晚到写入不落已关页）', src.includes('if(_ptLastK===k)_ptLastK=null;if(_ptRun===k)_ptRun=null'), '');
+T('H22 v359c 整页晚到写入点守卫齐全', ['dash', 'parts', 'inv', 'net', 'insp', 'short', 'reqs', 'flow', 'ledger', 'queue', 'ctn', 'dict', 'proj', 'ana', 'agv', 'admin'].every(k => src.includes("ptStale('" + k + "')")), '');
 
 // ===== V 沙箱行为：抽 PT 段真实代码执行 =====
 const i0 = src.indexOf('let PT={');
@@ -67,10 +74,12 @@ else {
     go: (k) => { ctx.__goCalled = k; }, // 记录回落 go 调用（沙箱不执行真 go）
     setTimeout, clearTimeout,
   };
+  // ㊵v359c ptRefill 按名取页函数：沙箱注入记录桩（真实页函数不在 PT 段内）
+  for (const n of ['pgDash', 'pgMe', 'pgReqs', 'pgShort', 'pgQueue', 'pgLedger', 'pgCtn', 'pgParts', 'pgProj', 'pgFlow', 'pgInv', 'pgFix', 'pgInsp', 'pgAgv', 'pgRpt', 'pgAna', 'pgExp', 'pgDict', 'pgTrace', 'pgFool', 'pgNet', 'pgAdmin']) ctx[n] = () => { ctx.__refill = (ctx.__refill || []).concat(n); };
   ctx.window = ctx; // window.$ 赋值落到 ctx
   vm.createContext(ctx);
-  try {
-    vm.runInContext(seg + '\n;globalThis.__x={get PT(){return PT},PT_MAX,ptEnsure,ptShow,ptDrop,ptGo,ptClose,ptCloseOthers,ptRender,ptLoad,ptSave,ptProxy,ptView,ptHash,getHashN:()=>_ptHashN,setHashN:(n)=>{_ptHashN=n},setMainReal:(m)=>{_mainReal=m},getMainReal:()=>_mainReal};', ctx, { timeout: 5000 });
+  (async () => { try { // ㊵v359c 补渲执行窗靠微任务清，断言需 await 让出事件循环
+    vm.runInContext(seg + '\n;globalThis.__x={get PT(){return PT},PT_MAX,ptEnsure,ptShow,ptDrop,ptGo,ptClose,ptCloseOthers,ptRender,ptLoad,ptSave,ptProxy,ptView,ptHash,getHashN:()=>_ptHashN,setHashN:(n)=>{_ptHashN=n},setMainReal:(m)=>{_mainReal=m},getMainReal:()=>_mainReal,ptStale,ptRefill,setRun:(v)=>{_ptRun=v},getRun:()=>_ptRun,setLastK:(v)=>{_ptLastK=v},getLastK:()=>_ptLastK};', ctx, { timeout: 5000 });
     const X = ctx.__x;
     X.setMainReal(els.main);
     T('V0 PT 段沙箱执行成功', !!X, '');
@@ -157,9 +166,45 @@ else {
     T('V23 ★隐藏页已摘出文档树（全局id查找不会串页）', !X.ptView('parts').parentNode && !!X.ptView('dash').parentNode, '');
     X.ptGo('parts');
     T('V24 切回挂回文档且现场原样', !!X.ptView('parts').parentNode && X.ptView('parts').innerHTML === '<b>parts-late-render</b>' && !X.ptView('dash').parentNode, '');
+
+    // ===== ㊵v359c 第二通道：await后重新调$()写整页——执行窗标记+晚到路由+切走清空+空容器补渲 =====
+    X.setRun('parts'); // 模拟 go() 进入分支置执行窗
+    const pRun = ctx.$('#main');
+    X.setRun(null); // 微任务清窗后再取代理也应钉在发起页（同步段语义）
+    X.ptGo('dash');
+    pRun.innerHTML = '<b>run-window-write</b>';
+    T('V25 ★执行窗内取的代理钉在发起页（清窗+切走后写入不串）', X.ptView('parts').innerHTML === '<b>run-window-write</b>' && X.ptView('dash').innerHTML !== '<b>run-window-write</b>', '');
+    // pgDash 式：await 完成后才重新调 $()——此刻 PT.cur 已是别页，必须靠 ptStale 守卫拦下（v359c 第二通道根治）
+    X.ptGo('parts');
+    ctx.$('#main').innerHTML = '<b>parts-sync-skeleton</b>'; // parts 同步骨架
+    X.ptGo('dash');
+    const dashBefore = X.ptView('dash').innerHTML;
+    if (!X.ptStale('parts')) ctx.$('#main').innerHTML = '<b>parts-async-late</b>'; // 页面函数守卫式晚到写入
+    T('V26 ★await后重取$()的晚到整页写入被守卫拦下（不覆盖当前页）', X.ptView('dash').innerHTML === dashBefore && X.ptView('parts').innerHTML === '', 'dash=' + String(X.ptView('dash').innerHTML).slice(0, 30));
+    // ptStale：命中清空容器（灰骨架不留），未切走不动内容
+    T('V27 ★ptStale 切走命中→清空该页容器', X.ptStale('parts') === true && X.ptView('parts').innerHTML === '', '');
+    X.ptGo('parts');
+    ctx.$('#main').innerHTML = '<b>parts-live</b>';
+    T('V28 ptStale 当前页不命中不清内容', X.ptStale('parts') === false && X.ptView('parts').innerHTML === '<b>parts-live</b>', '');
+    // 空容器补渲：开页时取数未完成即切走（容器空），切回自动调页函数
+    X.ptEnsure('flow'); X.ptShow('flow'); ctx.TAB = 'flow'; // flow 容器空（模拟 pgFlow await 中被切走）
+    X.ptGo('dash');
+    ctx.__refill = [];
+    X.ptGo('flow');
+    T('V29 ★切回空容器自动补渲（调用对应页函数）', (ctx.__refill || []).includes('pgFlow'), 'refill=' + JSON.stringify(ctx.__refill));
+    await Promise.resolve(); // 让补渲的微任务清窗先跑
+    T('V30 补渲执行窗微任务即清（不影响后续操作）', X.getRun() === null, 'run=' + X.getRun());
+    X.ptGo('dash');
+    ctx.__refill = [];
+    X.ptGo('parts'); // parts 有内容：保现场，不补渲
+    T('V31 ★有内容切回不重渲染不补渲', (ctx.__refill || []).length === 0 && X.ptView('parts').innerHTML === '<b>parts-live</b>', '');
+    // ptDrop 清标记：晚到写入不落已关页
+    X.setLastK('ctn'); X.setRun('ctn');
+    X.ptDrop('ctn');
+    T('V32 ptDrop 清执行窗与最近页标记', X.getLastK() !== 'ctn' && X.getRun() !== 'ctn', 'lastK=' + X.getLastK() + ' run=' + X.getRun());
   } catch (e) {
     T('V0 PT 段沙箱执行成功', false, e && e.message);
-  }
+  } })().then(() => { console.log('\n结果: ' + pass + ' 过 / ' + fail + ' 挂'); process.exit(fail ? 1 : 0); }); // ㊵v359c 汇总等沙箱异步断言跑完
 }
 
 // ===== F 全量内联语法闸（console.html 改动铁律） =====
@@ -168,5 +213,4 @@ else {
   for (const b of blocks) { try { new Function(b); } catch (e) { okAll = false; err = e.message; break; } }
   T('F1 全量内联 JS 语法闸（' + blocks.length + ' 块）', okAll, err); }
 
-console.log('\n结果: ' + pass + ' 过 / ' + fail + ' 挂');
-process.exit(fail ? 1 : 0);
+if (i0 < 0 || i1 < 0 || i1 <= i0) { console.log('\n结果: ' + pass + ' 过 / ' + fail + ' 挂'); process.exit(fail ? 1 : 0); } // ㊵v359c 沙箱未跑才在此收口；正常路径由异步断言完成后收口
