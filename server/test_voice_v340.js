@@ -84,6 +84,8 @@ let child = null;
     // 258-260 存量设备零改动识别新包（自量化 int8 在部分 ARM 工业机原生崩溃，官方组合 PC 24例零崩溃）
     T('B35 ㊱v347 换芯保名：装配/已装判定沿用单一文件名约定（换包只动分发不动代码）', ns.includes("acousticModel: '$d/model-steps-3.int8.onnx'") && ns.includes("File('$d/model-steps-3.int8.onnx').existsSync()") && ns.includes('㊱v347 分发换芯保名'));
     T('B36 ㊱v347 设置页文案如实标官方原版与体积', dart.includes('约125MB官方原版模型在本地') && dart.includes('约125MB官方原版中文语音模型'));
+    T('B37 ㊶v356 端上字母谐音兜底（speak统一转汉字，尾缀杠A同转）', ns.includes('static String _lettersZh(String s)') && ns.includes('text = _lettersZh(text);') && ns.includes("'杠${_lettersZh(suffix)}'"));
+    T('B38 ㊶v356 急货入库提醒可发覆盖闸（架上建议够数不再喊到货）', srvSrc.includes('㊶v356 可发覆盖闸') && srvSrc.includes('if (needQty > 0 && Number(_sgI.total) >= shortBy) continue;'));
 
     // ===== C 端到端：隔离实例（合成精简库，不拷生产账本）=====
     fs.mkdirSync(TMP, { recursive: true });

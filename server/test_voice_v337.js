@@ -58,8 +58,8 @@ let child = null;
     EQ('A21 不够数先开单', vl('watch_in', '✅ 不够数先开单：零件 X 到料 2/3 框，已为你开领料单 LL01（20 件）', 'rq1'), '预约到料，已先开领料单');
     EQ('A22 预约逾期', vl('watch_in', '⏰ 预约逾期：零件 X 超期望日 12-19 仍未到齐（1/3 框）。可调整期望日', ''), '预约逾期未到齐，请处理');
     EQ('A23 断料带零件号', vl('stock_out', '⚠️ 断料预警：零件 8894086418 在架已清零（张三 操作后），请安排补货', ''), '零件8894086418断料了，请补货');
-    EQ('A24 车辆告警带车名', vl('car_alarm', '🚨 AGV07 车辆告警：急停（持续超15分钟，非瞬时抖动）', ''), 'AGV07车辆告警，请查看');
-    EQ('A25 WMAS掉线', vl('car_alarm', '⚠️ WMAS 调度服务探活失败（mom-logistics 可能掉线）：叫车/容器主档将不可用', ''), 'WMAS调度掉线，叫车不可用');
+    EQ('A24 车辆告警带车名（㊶v356 字母转中文谐音：AGV不再被词典读成"诶记微"）', vl('car_alarm', '🚨 AGV07 车辆告警：急停（持续超15分钟，非瞬时抖动）', ''), '诶记维07车辆告警，请查看');
+    EQ('A25 WMAS掉线（㊶v356 谐音）', vl('car_alarm', '⚠️ WMAS 调度服务探活失败（mom-logistics 可能掉线）：叫车/容器主档将不可用', ''), '达布溜艾姆诶艾丝调度掉线，叫车不可用');
     EQ('A26 检验协助=谁请求', vl('inspect', '🤝 检验协助请求：张三 申请下架 CODE1（零件x）于 NB01，请协助', ''), '张三请求检验协助');
     EQ('A27 缺料反馈=谁反馈（真实tip格式）', vl('shortage', '🧯 缺料反馈：8894086418 垫片（张三：产线急用）', ''), '张三反馈了缺料');
     EQ('A28 账实自检', vl('ghost_out', '👻 账实自检：CODE1（NB01）MES 已出库但本地账本仍显示在架——请核对', ''), '账实自检发现异常，请核对');
@@ -67,6 +67,9 @@ let child = null;
     EQ('A30 未匹配类型回退空串', vl('sys_status', '任意文案', ''), '');
     EQ('A31 空文案不抛异常', vl('req_new', '', ''), '新领料单待接单');
     T('A32 全部输出≤24字且只含可朗读字符', ['req_new', 'req_rush', 'req_accept', 'req_ready', 'req_done', 'req_cancel', 'req_reject', 'req_urge', 'req_reassign', 'req_flow', 'req_arrive', 'watch_in', 'stock_out', 'ghost_out', 'car_alarm', 'inspect', 'shortage', 'freeze_out'].every(ty => { const s = vl(ty, '🔥急料｜张金飞 提交了领料单 LL01：8894086418×10（张三：备注）已由 李仓管 接单备料 已签收 取消了 关闭了 被 拒绝 催备料 转派给 赵六 退回继续备料 到站催扫 预约达成 已为你开领料单 零件 X 在架已清零 账实自检 车辆告警 检验协助请求 申请下架 缺料反馈：X（张三） 触发逾期签收冻结', 'rq2'); return s.length <= 24 && /^[一-龥A-Za-z0-9，。]*$/.test(s); }));
+
+    EQ('A33 ㊶v356 PDA拦截上报谐音（PDA→批迪诶）', vl('sys_err', 'PDA拦截上报：x', ''), '批迪诶有拦截上报，请查看');
+    T('A34 ㊶v356 全部输出不再含拉丁字母（旧语音包也读对）', ['car_alarm', 'wmas_auth', 'sys_err'].every(ty => !/[A-Za-z]/.test(vl(ty, '🚨 AGV07 车辆告警：x WMAS 调度服务探活失败 PDA拦截上报', ''))));
 
     // ===== B 静态锚：挂点/端上优先/回退保留/急料映射/版本253 =====
     T('B1 notify落库带voice字段', srvSrc.includes("const vl = voiceLine(type, text, reqId);") && srvSrc.includes("read: false, voice: vl }"));

@@ -236,6 +236,7 @@ class NotifyService {
     // 整句合成失败甚至原生崩溃（实测 Segfault）。词典已含小写字母/缩写读音，此处统一小写。
     // 系统TTS/piper 对大小写不敏感，归一无副作用。
     text = text.toLowerCase();
+    text = _lettersZh(text); // ㊶v356 字母转中文谐音（服务端voice已转，此处兜底旧服务端回退文本与本地文案）
     // ① 系统TTS
     if (await ttsAvailable()) {
       try {
@@ -276,6 +277,22 @@ class NotifyService {
   // ---------- v309 零件号读法：逐位读 + 尾缀读「杠X」 ----------
   static const _zhDigit = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
 
+  /// ㊶v356 英文字母→中文谐音（matcha 词典 v 读"微"、AGV 读"诶记微"，12-24 用户实锤）。
+  /// 转汉字后三级引擎（真人音/系统TTS/数字拼播兜底）都不再依赖词典字母条目，无需重下语音包。
+  static const _letterZh = {
+    'A': '诶', 'B': '必', 'C': '西', 'D': '迪', 'E': '意', 'F': '艾弗', 'G': '记',
+    'H': '艾尺', 'I': '爱', 'J': '杰', 'K': '克一', 'L': '艾路', 'M': '艾姆', 'N': '恩',
+    'O': '欧', 'P': '批', 'Q': '丘', 'R': '阿', 'S': '艾丝', 'T': '提', 'U': '优',
+    'V': '维', 'W': '达布溜', 'X': '艾克丝', 'Y': '歪', 'Z': '贼',
+  };
+  static String _lettersZh(String s) => s.replaceAllMapped(
+      RegExp(r'[A-Za-z]+'),
+      (m) => m[0]!
+          .toUpperCase()
+          .split('')
+          .map((ch) => _letterZh[ch] ?? ch)
+          .join(''));
+
   /// 零件号+件数播报：后四位逐位读(3824→三八二四，防被真人音色读成"三千八百二十四")，
   /// 带字母尾缀读「杠X」(6608482086-A→二零八六杠A)，件数按中文整读(90→九十件)。
   /// 构造为汉字串后走 speak()，真人音色/系统TTS/数字拼播三级都逐字念不再归一化。
@@ -285,7 +302,7 @@ class NotifyService {
     final suffix = m?.group(2)?.toUpperCase() ?? '';
     final tail4 = numBody.length > 4 ? numBody.substring(numBody.length - 4) : numBody;
     final partZh = tail4.split('').map((c) => _zhDigit[int.tryParse(c) ?? 0]).join('');
-    final suffixZh = suffix.isNotEmpty ? '杠$suffix' : '';
+    final suffixZh = suffix.isNotEmpty ? '杠${_lettersZh(suffix)}' : ''; // ㊶v356 尾缀A读"杠诶"不读"杠微"类错音
     final qtyZh = _zhQtyStr(qtyStr);
     return speak('$partZh$suffixZh，$qtyZh件');
   }

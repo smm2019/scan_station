@@ -4013,7 +4013,10 @@ function voiceLine(type, text, reqId) {
     }
     if (!s) return ''; // 未匹配类型：端上回退旧精简逻辑
     s = s.replace(/[^\u4e00-\u9fa5A-Za-z0-9，。]/g, ''); // 语音只留可朗读字符
-    return s.length > 24 ? s.slice(0, 24) : s;
+    if (s.length > 24) s = s.slice(0, 24);
+    const _LZH = { A: '诶', B: '必', C: '西', D: '迪', E: '意', F: '艾弗', G: '记', H: '艾尺', I: '爱', J: '杰', K: '克一', L: '艾路', M: '艾姆', N: '恩', O: '欧', P: '批', Q: '丘', R: '阿', S: '艾丝', T: '提', U: '优', V: '维', W: '达布溜', X: '艾克丝', Y: '歪', Z: '贼' }; // ㊶v356 字母中文谐音：matcha词典把 v 读"微"、AGV 读"诶记微"（12-24 用户实锤）；服务端统一转汉字，新旧包/三级引擎全兼容，无需重下语音包
+    s = s.replace(/[A-Za-z]+/g, (w) => w.toUpperCase().split('').map((ch) => _LZH[ch] || ch).join(''));
+    return s;
   } catch (_) { return ''; }
 }
 // ㊱v337-VOICE-END
@@ -6442,6 +6445,15 @@ async function handleReq(req, res) { // ㉖v97d 原请求回调体原样搬入�
                   let issuedQty = 0; for (const e of (it.issued || [])) { if (e && typeof e === 'object') issuedQty += Number(e.q) || 0; } // {c,q,l} 元素取 q；旧数据纯字符串(无件数)按0=宁可多提醒不误压
                   const shortBy = needQty - issuedQty;
                   if (needQty > 0 && shortBy <= 0) continue; // 已发满=不缺料不打扰（needQty=0 的纯提醒单不因缺件数被压掉）
+                  // ㊶v356 可发覆盖闸：FIFO 在架建议已覆盖剩余缺口=本不缺料，一楼新登记不该再喊"急货入库"
+                  // （12-24 LL2026122409411981 实锤：架上1框≈1712已够数，一楼登记仍发提醒误导仓管白转楼）。
+                  // 判据与取货建议同源 pickSuggest（排除已发码；来料区/站台/盘点冻结框不进主池）；
+                  // 放在12小时节流写位之前：被压掉不烧窗口，真缺料时下一框登记仍能提醒。异常不压提醒（宁多勿漏）。
+                  try {
+                    const _exI = new Set(normIssuedG(it).map((e) => String(e.c).toUpperCase()));
+                    const _sgI = pickSuggest(pn, shortBy, _exI, null, Array.isArray(it.sugCodes) ? it.sugCodes : null);
+                    if (needQty > 0 && Number(_sgI.total) >= shortBy) continue;
+                  } catch (_) {}
                   const uk = r.no + '|' + pn; if (_nowMs - (Number(uiSeen[uk]) || 0) < _iuTh) continue; uiSeen[uk] = _nowMs;
                   const _rv = recvParts.has(pn) ? '（当前在来料区，需二楼转入后货架才可拣）' : '';
                   const msg = `📦 急货入库提醒：领料单 ${r.no}（${r.byName}）所缺零件 ${pn} 尚缺约 ${shortBy} 件，刚有货上账（${u.name} 登记）${_rv}，可安排领用`;

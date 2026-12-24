@@ -6794,20 +6794,22 @@ class _ReqDetailSheetState extends State<_ReqDetailSheet> {
                               List<Map>.from(_r["items"] ?? [])
                                   .any((i) => _issuedQtyOf(i) > 0)
                           ? "申请取消"
-                          : "取消订单"))),
+                          : "取消"))), // ㊶v356 按钮短文案省宽度（12-24 用户：两按钮占位太大）
             // ㉖v98 关闭订单：备料中且已扫了框但决定不发（货将自动退回货架+返架联动），给单子一个体面出口
+            // ㊶v356 与「取消」语义不同不合并：取消=整单作废（物料员申请制，未发行走"取消"留痕）；
+            // 关闭=仓管已拣部分货决定不发的体面出口（未处理行自动跳过）。两按钮并排曾让用户以为重复（12-24）。
             if (st == 'accepted' &&
                 isWh &&
                 List<Map>.from(_r["items"] ?? []).any(
                     (i) => _issuedQtyOf(i) > 0 && i["transferred"] != true))
               ConstrainedBox(
-                  constraints: const BoxConstraints(minWidth: 100),
+                  constraints: const BoxConstraints(minWidth: 84),
                   child: OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                           foregroundColor: const Color(0xFF6D4C41)),
                       onPressed: _busy ? null : _closeOrder,
                       icon: const Icon(Icons.factory_outlined, size: 16),
-                      label: const Text("关闭订单"))),
+                      label: const Text("关闭"))), // ㊶v356 短文案省宽度，确认窗内仍有完整语义说明
             if (st == 'ready' && (isOwner || Auth.can("receive_confirm")))
               ConstrainedBox(
                   constraints: const BoxConstraints(minWidth: 150),
