@@ -9814,17 +9814,25 @@ return send(res, 200, {
         // ㉖v97 改位归因：快照间位置变动多为正常AGV搬运/人工挪框/网页修正，旧版裸报"改位"让人无法判断是否异常——
         // 按 网页修正记录 → 近3日操作留痕（叫车/移库/返架/改位/转单/盘点改账）→ 账本行 mv+src 三级还原原因，有据=正常✅
         // ㉖v97b 复核修正：留痕惰性加载——概览每30秒轮询本端点，无改位行时不白读3天JSONL
-        let _ops3 = null;
+        // ㊷v357 归因三修（12-24 用户实锤：39 项一楼→二楼正常采集转入被裸标"人工挪框"）：
+        //   ①mv 是"当初怎么登记"不是"本次为何改位"——采集流水有人+时刻+货位铁证却没用上，补一级采集判据（货位精确匹配新位）；
+        //   ②ops 命中加时间闸：只认快照A之后的留痕，两天前无关叫车不再给本次改位发假✅；
+        //   ③mv 兜底加行登记时刻新鲜度闸（t≥快照A）：AGV移库落账不更新mv，陈旧mv会说谎，不得冒充本次搬运证据。
+        let _ops3 = null; let _mvScan = null;
         const _snapAt = Date.parse(A.at) || 0;
         const _whyMove = (c, y) => {
           const up = String(c).toUpperCase();
           const fx = (db.ledgerFixes || []).filter((x) => String(x.code || x.c || '').toUpperCase() === up && (Date.parse(x.time) || 0) >= _snapAt);
           if (fx.length) return { why: '网页修正：' + String(fx[fx.length - 1].reason || '改位').slice(0, 40), ok: 1 };
+          if (!_mvScan) { _mvScan = {}; for (const s0 of Object.values(db.scanlog || {})) { if (s0.cx || !s0.code) continue; const k0 = String(s0.code).toUpperCase(); (_mvScan[k0] = _mvScan[k0] || []).push(s0); } }
+          const _sr = (_mvScan[up] || []).filter((s0) => (Number(s0.t) || 0) >= _snapAt && String((s0.st || s0.gl) || '').toUpperCase() === String(y.l || '').toUpperCase());
+          if (_sr.length) { const s0 = _sr[_sr.length - 1]; return { why: (String(y.l || '').toUpperCase().startsWith('NB04-') ? '来料登记·' : '采集转入·') + String(s0.op || '?'), ok: 1 }; }
           if (!_ops3) _ops3 = opsLoadDays(3);
-          const hits = _ops3.filter((o) => (String(o.det || '').toUpperCase().includes(up) || String(o.obj || '').toUpperCase() === up) && /叫车|移库|返架|改位|转单|盘点改账|恢复/.test(String(o.act || '')));
+          const hits = _ops3.filter((o) => (Number(o.t) || 0) >= _snapAt && (String(o.det || '').toUpperCase().includes(up) || String(o.obj || '').toUpperCase() === up) && /叫车|移库|返架|改位|转单|盘点改账|恢复/.test(String(o.act || '')));
           if (hits.length) { const o = hits[hits.length - 1]; return { why: o.act + '·' + o.by, ok: 1 }; }
-          if (String(y.mv || '') === 'AGV' && String(y.src || '').includes('-CK-')) return { why: 'AGV搬运（' + String(y.src).replace('NB02-', '') + '→' + String(y.l).replace('NB02-', '') + '）', ok: 1 };
-          if (String(y.mv || '') === '人工') return { why: '人工挪框', ok: 1 };
+          const _fresh = (Number(y.t) || 0) >= _snapAt;
+          if (_fresh && String(y.mv || '') === 'AGV' && String(y.src || '').includes('-CK-')) return { why: 'AGV搬运（' + String(y.src).replace('NB02-', '') + '→' + String(y.l).replace('NB02-', '') + '）', ok: 1 };
+          if (_fresh && String(y.mv || '') === '人工') return { why: '人工挪框（快照间人工登记）', ok: 1 };
           return { why: '查无搬运留痕', ok: 0 };
         };
         const _scv = {}; for (const s0 of Object.values(db.scanlog || {})) { if (!s0.cx) _scv[String(s0.code || '').toUpperCase()] = 1; } let _ghHidden = 0; // ㉖v54 白名单佐证：有有效采集流水=正常采集入库（18:10快照后到达的框次日报幽灵是误报）
