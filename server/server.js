@@ -744,6 +744,29 @@ function loadDb() {
     d.seenOutFixV68 = 1; added = true;
     console.log('[migrate] v68 历史出库索引自愈：清除零件号误键 ' + _clr + ' 个，按出库单补登标签 ' + _add + ' 个');
   }
+  // ㊵v355 发料档案存量自愈（12-24 N26L220190：发料→退回→取消后 issued 清空，发料事实在系统蒸发，
+  // 用户看"无出库历史"再直调补出库）。从单据 history 的「发料 …标签 X（N件」行重建档案（含已取消单；
+  // 已归档单启动时从 archive 回捞一次）。只补无档框，不覆盖发料点实时写入的新档；纯留痕不改业务数据。
+  try {
+    const arc = (d.reqShipArc = d.reqShipArc || {});
+    let _sa = 0;
+    const _re = /(?:应急发料|发料)\s+(\S+)\s+标签\s+(N[A-Z0-9]{8,})（(\d+)件/;
+    const _scanReq = (r) => {
+      for (const h of (r.history || [])) {
+        const m = String(h.text || '').match(_re); if (!m) continue;
+        const c = m[2].toUpperCase(); if (arc[c]) continue;
+        let l = '';
+        const _rtRe = new RegExp('退回\\s+' + m[1] + '\\s+标签\\s+' + c + '（\\d+件[^）]*?原货位\\s+([^\\s，,）]+)');
+        for (const h2 of (r.history || [])) { const rt = String(h2.text || '').match(_rtRe); if (rt) { l = rt[1]; break; } } // 退回行是另一条履历，须扫整份 history
+        if (!l) { const si = (d.seenIn || {})[c]; l = String((si && si.l) || ''); }
+        arc[c] = { no: String(r.no || ''), pn: m[1].toUpperCase(), q: Number(m[3]) || 0, l, at: Date.parse(h.time) || 0, by: String(h.by || ''), em: /应急发料/.test(h.text) ? 1 : 0 };
+        _sa++;
+      }
+    };
+    for (const r of d.requisitions || []) _scanReq(r);
+    try { const dirA = path.join(DATA_DIR, 'archive'); for (const f of fs.readdirSync(dirA)) { if (f.indexOf('-requisitions.json') < 0) continue; try { for (const r of JSON.parse(fs.readFileSync(path.join(dirA, f), 'utf8'))) _scanReq(r); } catch (_) {} } } catch (_) {}
+    if (_sa) { added = true; console.log('[migrate] v355 发料档案存量自愈 ' + _sa + ' 框（发过料但 issued 已被退回/取消清空的框，全链路恢复可见）'); }
+  } catch (_) {}
   if (added) { saveDb(d); console.log('[init] 已补齐领料单/通知/货位账本集合'); }
   try { walkSec(d, (o, k) => { o[k] = decSec(o[k]); }); } catch (_) {} // ㉕F6 载入解密（明文旧数据直通，下次save自动转密）
   updateSafeCopy(d); // ㉖v56 启动加载成功后刷新不脱敏安全副本（兜底回滚源）
@@ -920,6 +943,7 @@ function archiveOld() {
       const _gCut = (dy) => Date.now() - (Number(dy) || 90) * 864e5;
       move('seenIn', db.seenIn, (v) => Number(v && v.t) || 0, _gCut(P().seenKeepDays));
       move('seenOut', db.seenOut, (v) => Number(v && v.at) || 0, _gCut(P().seenKeepDays));
+      move('reqShipArc', db.reqShipArc, (v) => Number(v && v.at) || 0, _gCut(P().reqShipArcKeepDays)); // ㊵v355 发料档案超窗外移（migrate 只回捞 requisitions 档，此外移档为纯导出留证）
       const _tCut = _gCut(P().tombKeepDays);
       const _tOld = (db.ledgerTomb || []).filter((x) => (Number(x.t) || 0) > 0 && Number(x.t) < _tCut);
       if (_tOld.length) { const f = path.join(dir, `${mon}-ledgerTomb.json`); let all = []; try { if (fs.existsSync(f)) all = JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) {} const _have = new Set(all.map((x) => String(x.c || '').toUpperCase() + '|' + (Number(x.t) || 0))); for (const x of _tOld) { const k = String(x.c || '').toUpperCase() + '|' + (Number(x.t) || 0); if (!_have.has(k)) { all.push(x); _have.add(k); } } fs.writeFileSync(f + '.tmp', JSON.stringify(all)); fs.renameSync(f + '.tmp', f); db.ledgerTomb = (db.ledgerTomb || []).filter((x) => !((Number(x.t) || 0) > 0 && Number(x.t) < _tCut)); moved += _tOld.length; }
@@ -2698,6 +2722,18 @@ function invariantSweep() {
           }
         }
       }
+      // ㊵v355 第四证据源：发料档案里终结单的框（issued 已被退回/取消清空）三处无归宿同样点名。
+      // N26L220190 实锤：退回时原货位被占未复挂→取消清 issued→旧版只扫 issued 漏检，货悬空无人知。
+      const _arcS = db.reqShipArc || {};
+      const _lostSet = new Set(lost.map((h) => h.c));
+      for (const [c, a] of Object.entries(_arcS)) {
+        if (!a || _lostSet.has(c) || ledCodes.has(c) || SO[c] || obCodes.has(c)) continue;
+        const r = (db.requisitions || []).find((x) => up(x.no) === up(a.no));
+        if (!r || !['done', 'closed', 'cancelled', 'rejected'].includes(r.status)) continue; // 活跃单在途/待转合法，不判
+        const _it = (r.items || []).find((x) => up(x.partNo) === up(a.pn));
+        if (_it && _it.transferred) continue; // 已转MES行有归宿（档案留痕≠悬空）
+        lost.push({ c, no: String(a.no || ''), pn: String(a.pn || '') });
+      }
     }
     // 快照（供健康页/PDA 展示"最近一次自检结果"，也让"哨兵在岗"本身可观测）
     db.lastInvariantCheck = { at: Date.now(), locClash: locClash.length, ghost: ghost.length, lost: lost.length };
@@ -3615,6 +3651,7 @@ const PARAMS = {
   seenKeepDays:   { grp: '性能治理', name: '标签历史索引保留', unit: '天', min: 30, max: 365, d: 90, tip: '㉞v330 seenIn/seenOut(首入/出库历史)超此外移归档（原只增不减）。超窗后同码再现按新码走完整防复用闸门，安全。每日归档任务执行' },
   opsKeepDays:    { grp: '性能治理', name: '活动流文件保留', unit: '天', min: 30, max: 365, d: 180, tip: '㉞v330 data/ops 按天JSONL与断链摘要保留天数（原硬编码180）。审计导出D9同窗口。调小省空间（代价：可审计历史变短）。每日清理生效' },
   agvArchKeepDays: { grp: '性能治理', name: 'AGV出队归档保留', unit: '天', min: 30, max: 365, d: 90, tip: '㉞v330 agvArch(出队精确快照=AGV完成/失败KPI主源)超此外移归档。下限30=统计窗边界，调小会让跨月KPI少算。每日归档任务执行；队列内30天滚动裁剪仍并行生效' },
+  reqShipArcKeepDays: { grp: '性能治理', name: '发料档案保留', unit: '天', min: 30, max: 365, d: 365, tip: '㊵v355 reqShipArc(发料历史档案=发料→退回/取消后全链路仍可见的留痕)超此外移归档。默认365天=覆盖年度追溯；调小会让更早的"曾发料后退回"节点从全链路消失（导出仍可查归档）。每日归档任务执行，先写档后删可回捞' },
 };
 function P() { const o = {}; for (const [k, d] of Object.entries(PARAMS)) { const v = (db.params || {})[k]; if (d.str) { o[k] = (typeof v === 'string') ? v : d.d; } else { o[k] = (typeof v === 'number' && Number.isFinite(v)) ? v : d.d; } } return o; }
 // ㉜v322b 参数风险分级（服务端单一来源，前端只消费不自行判定）：
@@ -4114,6 +4151,15 @@ function findReq(id) { return db.requisitions.find(r => r.id === id); }
 // ㉖v98 全局版 issued 归一/计数（与动作块内局部闭包同逻辑，供共享回滚函数使用，避免两套漂移）
 const normIssuedG = (i) => (i.issued || []).map(x => typeof x === 'string' ? { c: x, q: 0 } : Object.assign({ c: String(x.c || ''), q: Number(x.q) || 0 }, x.l ? { l: String(x.l) } : {}, x.b ? { b: String(x.b) } : {}, x.f ? { f: String(x.f) } : {}, x.pid ? { pid: String(x.pid) } : {}, x.n ? { n: String(x.n) } : {}, x.e ? { e: 1, by: x.by || '', why: x.why || '' } : {}));
 const issuedQtyG = (i) => normIssuedG(i).reduce((s, e) => s + e.q, 0);
+// ㊵v355 发料历史档案（12-24 N26L220190 实锤）：发料→退回→取消后 issued 被清空，全链路/蒸发自检
+// 都只认 issued——发过料这一事实在系统里蒸发，用户看"无出库历史"再直调补出库。发料成功即留独立档案
+// （按框码索引，同框重发覆盖为最新一次；5000条滚动），trace/自检/存量自愈三处共用，退回不清档。
+function shipArcPush(code, rec) {
+  const c = String(code || '').toUpperCase(); if (!c) return;
+  const arc = (db.reqShipArc = db.reqShipArc || {});
+  if (!Object.prototype.hasOwnProperty.call(arc, c) && Object.keys(arc).length >= 5000) { const old = Object.keys(arc).sort((a, b) => (Number(arc[a].at) || 0) - (Number(arc[b].at) || 0))[0]; if (old) delete arc[old]; }
+  arc[c] = rec;
+}
 // ㉖v98 撤扫/关单共用回滚：从 issued 移除该码 + 账本复挂原位 + 清墓碑 + AGV 物理联动（撤销/返架）
 // 返回 {ok, msg}；hpush 由调用方注入（写各自单据历史）。unscan 分支与 close 分支共用同一份实现。
 async function unscanRollbackOne(r, target, code, u, hpush) {
@@ -7433,8 +7479,8 @@ return send(res, 200, {
         // 种子类型（优先 task>order>box>part），决定扩散粒度
         const isTask = (db.agvQueue || []).some((x) => codeOf(x.wmsTask) === Q || codeOf(x.taskNo) === Q) || (db.rcsRun || []).some((r) => codeOf(r.no) === Q || codeOf(r.wms) === Q) || !!(db.agvTasks && Object.prototype.hasOwnProperty.call(db.agvTasks, Q));
         const isOrder = Object.values(db.outbound || {}).some((o) => codeOf(o.orderNo) === Q) || (db.requisitions || []).some((r) => codeOf(r.no) === Q);
-        const isBox = Object.values(db.scanlog || {}).some((st) => codeOf(st.code) === Q) || _lv.some((x) => codeOf(x.c) === Q) || (db.agvQueue || []).some((x) => codeOf(x.code) === Q);
-        const isPart = Object.values(db.scanlog || {}).some((st) => codeOf(st.pn) === Q) || _lv.some((x) => codeOf(x.p) === Q);
+        const isBox = Object.values(db.scanlog || {}).some((st) => codeOf(st.code) === Q) || _lv.some((x) => codeOf(x.c) === Q) || (db.agvQueue || []).some((x) => codeOf(x.code) === Q) || !!((db.reqShipArc || {})[Q]); // ㊵v355 发料档案也算框身份：退回未复挂+流水归档的悬空框不再"无现行记录"
+        const isPart = Object.values(db.scanlog || {}).some((st) => codeOf(st.pn) === Q) || _lv.some((x) => codeOf(x.p) === Q) || Object.values(db.reqShipArc || {}).some((a) => codeOf(a && a.pn) === Q);
         const kind = isTask ? 'task' : isOrder ? 'order' : isBox ? 'box' : isPart ? 'part' : 'unknown';
         // ㉖v59 核心修正：仅"按零件号查询"才扩散到该零件全部框/历史；按框/单/任务查询只追自身，避免搜一个框把全仓同零件的38框+无关出库单都拽进来
         const partExpand = isPart && !isTask && !isOrder && !isBox;
@@ -7523,6 +7569,9 @@ return send(res, 200, {
           for (const c of CODES) { if (_scanHas.has(c) || _bi++ > 30) continue; const si = (db.seenIn || {})[c]; if (!si || !Number(si.t)) continue;
             push(si.t, 'scan', '📝 入账登记（流水已归档） ' + c, (si.p ? '零件 ' + si.p + ' · ' : '') + (Number(si.q) ? '数量 ' + Number(si.q) + ' · ' : '') + (si.l ? '初始位 ' + si.l : '') + (si.pid ? ' · 托号 ' + si.pid : '') + (si.lot ? ' · 批次 ' + si.lot : ''), si.by || ''); } }
         // — ③ 领料单：单号命中 / 已发含本框 /（零件查询）含该零件
+        // ㊵v355 相关性并入发料档案：发料→退回→取消后 issued 清空，旧版此框与单据关联全断，
+        // 领料/发料/退回节点集体蒸发（12-24 N26L220190 实锤"没有出库历史"→用户直调补出库）。
+        const _arc = db.reqShipArc || {};
         for (const r of db.requisitions || []) {
           const no = codeOf(r.no);
           let rel = REQS.has(no) || no === Q;
@@ -7531,6 +7580,7 @@ return send(res, 200, {
             for (const e2 of it.issued || []) { if (CODES.has(codeOf(typeof e2 === 'string' ? e2 : e2.c))) { rel = true; break; } }
             if (rel) break;
           }
+          if (!rel) for (const c of CODES) { const a = _arc[c]; if (a && codeOf(a.no) === no) { rel = true; break; } }
           if (!rel) continue;
           REQS.add(no);
           // ㉖v229 领料履历相关性过滤（v169 同款病灶在领料层复发，用户 11-23 实锤 N26K170012）：
@@ -7541,6 +7591,7 @@ return send(res, 200, {
           const _rows = _full ? (r.items || []) : (r.items || []).filter((i) => {
             if (partExpand && PNS.has(codeOf(i.partNo))) return true;
             for (const e2 of i.issued || []) if (CODES.has(codeOf(typeof e2 === 'string' ? e2 : e2.c))) return true;
+            for (const c of CODES) { const a = _arc[c]; if (a && codeOf(a.no) === no && codeOf(a.pn) === codeOf(i.partNo)) return true; } // ㊵v355 档案兜底：issued 已清空的行仍算相关
             return false;
           });
           const _relPN = new Set(_rows.map((i) => codeOf(i.partNo)));
@@ -7560,12 +7611,21 @@ return send(res, 200, {
             push(h.time, 'req', '🔸 ' + tx, no, h.by || '');
           }
         }
+        // ㊵v355 档案兜底节点：单据已归档/履历被清理导致发料节点缺失时，按 reqShipArc 补一条
+        // "曾发料后退回"历史留痕（history 已有该码发料行则不重复补；正常在场发料框不触发）。
+        for (const c of CODES) {
+          const a = _arc[c];
+          if (!a || !Number(a.at)) continue;
+          if (EV.some((e) => e.kind === 'req' && e.title.includes(c) && /发料/.test(e.title))) continue;
+          push(a.at, 'reqship', '📦 曾发料后退回 ' + c, '领料单 ' + String(a.no || '') + ' · 零件 ' + String(a.pn || '') + ' · ' + (Number(a.q) || 0) + '件' + (a.l ? ' · 原货位 ' + a.l : '') + (a.em ? ' · 应急' : '') + ' · 后已退回/取消，此条为历史留痕（不代表当前在单）', a.by || '');
+        }
         // — ㉖v59 ④ 出库单：字段修正 item.code=零件号、item.barcode=框码（旧版写反致框→出库匹配失效）
         // 出库单/领料单查询时：预收集命中单据明细的框码，使该框的采集/在架事件反查纳入（单据→货物方向）
         if (isOrder && !partExpand) for (const o of Object.values(db.outbound || {})) { if (codeOf(o.orderNo) === Q || REQS.has(codeOf(o.linkReqNo))) for (const it of o.items || []) { const bc = codeOf(it.barcode); if (bc) CODES.add(bc); } }
+        const _arcNos = new Set(); for (const c of CODES) { const a = _arc[c]; if (a && a.no) _arcNos.add(codeOf(a.no)); } // ㊵v355 档案关联单号（issued 已清空的框仍能反查其出库单）
         for (const o of Object.values(db.outbound || {})) {
           const no = codeOf(o.orderNo);
-          let rel = no === Q || REQS.has(codeOf(o.linkReqNo));
+          let rel = no === Q || REQS.has(codeOf(o.linkReqNo)) || _arcNos.has(codeOf(o.linkReqNo));
           if (!rel) for (const it of o.items || []) { if (CODES.has(codeOf(it.barcode)) || (partExpand && PNS.has(codeOf(it.code)))) { rel = true; break; } }
           if (!rel) continue;
           // ㉖v169 出库明细只显示"与本次查询相关"的行（11-12 现场实锤 N26K070124）：
@@ -7683,7 +7743,7 @@ return send(res, 200, {
         const MILE = [
           { k: 'recv', n: '一楼登记', t: _firstT(['recv']), need: _has(['recv']) || _has(['tin']) }, // 二楼原生入库框不走一楼：无 recv/tin 则此站灰显不算缺失
           { k: 'tin', n: '二楼入库', t: _firstT(['tin', 'scan']), need: _has(['recv']) || _has(['out']) },
-          { k: 'req', n: '领料', t: _firstT(['req']), need: _has(['out']) },
+          { k: 'req', n: '领料', t: _firstT(['req', 'reqship']), need: _has(['out', 'reqship']) }, // ㊵v355 档案节点也算领料发生过（发料后退回/取消不再整站蒸发）
           { k: 'agv', n: 'AGV搬运', t: _firstT(['agv', 'station']), need: false },
           { k: 'out', n: '出库转MES', t: _firstT(['out']), need: false },
           { k: 'done', n: '签收', t: 0, need: _has(['out']) },
@@ -10944,6 +11004,7 @@ return send(res, 200, {
             }
             const got = issuedQty(target);
             hpush(`${em ? '⚠️应急发料' : '发料'} ${b.partNo} 标签 ${code}（${q}件，累计 ${got}/${target.qty}）${em ? ' · MES不可用改人工录入（' + u.name + (String(b.why || '').trim() ? '：' + String(b.why || '').trim() : '') + '）' : ''}`);
+            shipArcPush(code, { no: r.no, pn: String(target.partNo || '').toUpperCase(), q, l: _fl, at: Date.now(), by: u.name, em: em ? 1 : 0 }); // ㊵v355 发料即留档：退回/取消清 issued 后此档仍在
             // ㉖v176：此处原有「按 b.fifo.ok 补记 FIFO违反 事件/历史」两行，随黄窗通道一并删除。
             // 闸门已不读该标记，保留只会制造假记录：旧版 PDA（现网 174 及以下仍在用）仍会上报 fifo.ok，
             // 扫的若是正常建议框，发料成功却被记成"跳批发料"→ 看板跳批 KPI 被假数据顶高。

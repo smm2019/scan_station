@@ -4034,6 +4034,7 @@ class _TracePageState extends State<TracePage> {
     "tin": Icons.arrow_upward, // ㉖v130 两楼流转：一楼来料登记 / 二楼转入
     "hist": Icons.history, // ㉖v205 被覆盖旧采集灰节点
     "insp": Icons.find_in_page, // ㉖v222 检验下架/收口（两端统一：服务端 trace 补检验汇聚后 PDA 可见）
+    "reqship": Icons.history_toggle_off, // ㊵v355 曾发料后退回历史留痕
   };
   static const _kCol = <String, Color>{
     "scan": Color(0xFF2E7D32), "scanx": Color(0xFF9E9E9E),
@@ -4046,6 +4047,7 @@ class _TracePageState extends State<TracePage> {
     "tin": Color(0xFF00897B), // ㉖v130 来料登记(深青) / 二楼转入(青)
     "hist": Color(0xFF9E9E9E), // ㉖v205 覆盖历史(灰)
     "insp": Color(0xFF515BD4), // ㉖v222 检验(蓝紫，与网页旧版同族)
+    "reqship": Color(0xFF757575), // ㊵v355 曾发料后退回(灰，历史留痕非现役)
   };
   static const _seedName = <String, String>{
     "task": "AGV任务",
