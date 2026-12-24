@@ -121,8 +121,9 @@ if (process.platform === "win32") {
     chkT("G5 旧文案已移除（预约-only横条+入账后提示）", !dart.includes("预约的料，转入二楼后即可发料") && !dart.includes("本框已采集入账"));
     // G6 v339b：去发料中止本次采集（return true 不落账）+清输入防残留码+回焦
     chkT("G6 去发料中止采集并清输入回焦", /if \(go\) \{[\s\S]{0,400}?_goodsInputCtrl\.clear\(\);[\s\S]{0,120}?return true;/.test(dart));
-    // G7 v339b：入账后消费块已删（不重复提示），且仅非重复标签(blockIn!=true)才弹
-    chkT("G7 入账后不再弹+重复标签不弹", dart.includes("归属提醒已前置到扫码查重时") && /r\["blockIn"\] != true &&\s*\n\s*r\["claim"\] is Map/.test(dart));
+    // G7 v339b：入账后消费块已删（不重复提示）；㊵v360 起 blockIn 不再挡归属窗（在途态必命中防重，
+    // 旧门槛吞掉提醒）——claim 在即先弹，继续采集再走原拦截/强过链
+    chkT("G7 入账后不再弹+归属窗先于防重链（v360）", dart.includes("归属提醒已前置到扫码查重时") && /r\["claim"\] is Map\) \{ \/\/ ㊵v360/.test(dart) && !/r\["blockIn"\] != true &&\s*\n\s*r\["claim"\] is Map/.test(dart));
     // G8 新文案：不必入二楼位直接发 + 点空白=继续（barrierDismissible）
     chkT("G8 新文案与点空白继续", dart.includes("这框不必入二楼货位/货架") && dart.includes("barrierDismissible: true, // 点空白=继续采集"));
 

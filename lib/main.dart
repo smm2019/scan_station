@@ -2603,13 +2603,14 @@ class _MainPageState extends State<MainPage>
     //   继续采集=返回 false 照常入账（弹窗在保存链之前关闭，不卡落账）；
     //   去发料=返回 true 中止本次采集（本框不入二楼位），切领料页直达该单详情扫码发料。
     // 仅二楼采集模式（recv=来料登记/ret=退库/reShelf=重新上架 不算归属场景）；服务端 claim 已收窄
-    // （仅开放单确有缺口才带，预约-only 不触发）。重复标签(blockIn)走下方强过链，不在此弹。
+    // （仅开放单确有缺口才带，预约-only 不触发）。㊵v360 被防重拦(blockIn)也先弹归属窗：在途态
+    // （AGV已送站台、账本行摘除只剩流水）必命中防重，旧版此门槛把「这是蒋波领的料」提醒整个吞掉；
+    // 继续采集=落回下方原拦截/强过链，防重语义不变。
     if (r["ok"] == true &&
         !recv &&
         !ret &&
         !reShelf &&
-        r["blockIn"] != true &&
-        r["claim"] is Map) {
+        r["claim"] is Map) { // ㊵v360 claim在即先弹归属窗（blockIn不再挡提醒）
       final go = await _showClaimDialog(
           Map<String, dynamic>.from(r["claim"] as Map));
       if (go) {
@@ -2896,6 +2897,14 @@ class _MainPageState extends State<MainPage>
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (no.isNotEmpty) Text("领料单：$no"),
+            // ㊵v360 在途实况：AGV已把框送到站台（账本行已摘、流水挂站台）——直说料在哪，仓管不用找
+            if ((cl["stn"] ?? "").toString().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text("📍 料已在站台 ${cl["stn"]}，可直接去发料",
+                    style: TextStyle(
+                        color: Colors.blue[700], fontWeight: FontWeight.w600)),
+              ),
             if (pn.isNotEmpty)
               Text("零件号：$pn${q > 0 ? "　本框 ${n2(q)} 件" : ""}"),
             if (acct.isNotEmpty)

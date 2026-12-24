@@ -9641,8 +9641,16 @@ return send(res, 200, {
         // need=首单缺口、q=本框件数，PDA 弹窗给「继续采集/去发料」双键与账目行（需求-已发-本框=还差）。
         let claim = null;
         try {
-          const cpn = String((st.inLedger[0] || {}).p || '').toUpperCase();
-          if (cpn && (recvLoc || recvMode)) {
+          // ㊵v360 零件号取源补盲（12-24 N26L240120 实锤：AGV送达站台后账本行已摘、只剩有效采集流水→
+          // 旧版只读 inLedger[0].p 取到空串，整个归属判定短路，蒋波在等的料一次都没提醒）。
+          // 取源序：账本行 → 最新有效采集流水（在途/台面/离线补推态的零件号唯一来源）。
+          const _slNew = st.inScanlog.length ? st.inScanlog.slice().sort((a, b) => (Number(b.t) || 0) - (Number(a.t) || 0))[0] : null;
+          const cpn = String((st.inLedger[0] || {}).p || (_slNew || {}).pn || '').toUpperCase();
+          const cq = Number((st.inLedger[0] || {}).q || (_slNew || {}).q) || 0; // 件数同源：无账本行时取流水件数
+          // 触发面放宽：NB04在架/来料登记 之外，补「账本无行但有效流水挂站台(-CK-)」=AGV采集入库在途态；
+          // 账本挂二楼货架的重复扫不触发（blockIn已拦，不放宽防重面）。
+          const stnFlow = !st.inLedger.length && !!(_slNew && /-CK-/i.test(String(_slNew.st || '')));
+          if (cpn && (recvLoc || recvMode || stnFlow)) {
             const hits = [];
             for (const r of db.requisitions || []) {
               if (!['pending', 'accepted', 'ready'].includes(r.status)) continue;
@@ -9683,7 +9691,7 @@ return send(res, 200, {
                 if (wu && wu.name && !ws.includes(wu.name)) ws.push(wu.name);
               }
             }
-            if (bys.length || nos.length) claim = { by: bys.slice(0, 3).join('、'), no: nos.slice(0, 2).join('、'), watch: ws.slice(0, 2).join('、'), rid: hits[0].rid, need: hits[0].need, q: Number(st.inLedger[0].q) || 0, pn: cpn, rush: hits[0].rush };
+            if (bys.length || nos.length) claim = { by: bys.slice(0, 3).join('、'), no: nos.slice(0, 2).join('、'), watch: ws.slice(0, 2).join('、'), rid: hits[0].rid, need: hits[0].need, q: cq, pn: cpn, rush: hits[0].rush, stn: stnFlow ? String(_slNew.st || '') : '' }; // ㊵v360 q同源流水件数；stn=在途站台位（PDA弹窗给「料已在台面」实况行）
           }
         } catch (_) {}
         return send(res, 200, { ok: true, code: cs, claim, seen: !!(inReason || st.inLedger.length || st.inScanlog.length || st.everIn || st.everOut), blockIn: !!inReason, everIn: !!st.everIn, reason: inReason, loc: st.inLedger.length ? String(st.inLedger[0].l || '') : '', part: st.inLedger.length ? String(st.inLedger[0].p || '') : '', batch: st.inScanlog.length ? String(st.inScanlog[0].gl || st.inScanlog[0].st || '') : (st.everOut ? String(st.everOut.batch || '') : ''), by: st.inLedger.length ? String(st.inLedger[0].by || '') : (st.inScanlog.length ? String(st.inScanlog[0].op || '') : ''), everOut: st.everOut ? { at: st.everOut.at, batch: st.everOut.batch || '' } : null, recvLoc, seenOut: !!st.everOut }); // ㉖v118 recvLoc=在账且全为来料区位（二楼转入判据）；seenOut=曾出库（退库原码提示）
