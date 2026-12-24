@@ -2226,14 +2226,15 @@ function _exEvClass(kind, who, msg) { // carEvents kind 自由串 → [分类,�
   if (/出库台账补建|出库台账镜像去重|签收后补转/.test(k)) return ['出库', '提示'];
   return ['AGV', _exSevOf(k)];
 }
-function _exOpsClass(act) { // 巡检白名单 act → [分类,级别]；非白名单返回 null（普通操作留痕不进异常日志）
+function _exOpsClass(act, det) { // 巡检白名单 act(+明细) → [分类,级别]；非白名单返回 null（普通操作留痕不进异常日志）
   const a = String(act || '');
   if (a === '服务器异常') return null; // sysErr 源已覆盖，防双计
   if (/^入库丢单巡检|^格位未上账|^粗码未上账|^入库流水数据病|^来料区停用期误扫/.test(a)) return ['入库', '警告'];
   if (/^设备账本推送异常|^货位格式体检/.test(a)) return ['扫码', '警告'];
   if (/^流水自动裁决/.test(a)) return ['扫码', '提示'];
   if (/^库存自检-|^账实自检-/.test(a)) return ['扫码', /在途蒸发/.test(a) ? '严重' : '警告'];
-  if (/^重复有效流水/.test(a)) return ['扫码', '警告'];
+  // ㊸v358b 用户拍板（12-24 N26L240050/065 实锤）：0 互斥=一楼登记→二楼转入等挪位瞬态，自动裁决即收敛，降「提示」；互斥>0 或明细格式未知仍「警告」
+  if (/^重复有效流水/.test(a)) return ['扫码', /互斥 0 个/.test(String(det || '')) ? '提示' : '警告'];
   return null;
 }
 function reconDigest(day) { // ㊸v358 每日快照后固化对账差异（拍板要做）：与 /api/reconcile 同口径同世代闸，只记真有差异的日
@@ -2291,7 +2292,7 @@ function exlogCollect(o) { // 八源合并→时间窗→关键词→分类/级�
   for (const e of db.carEvents || []) { const cs = _exEvClass(e.kind, e.who, e.msg); add({ t: Number(e.ts) || 0, cat: cs[0], sev: cs[1], src: 'event', who: String(e.who || ''), obj: '', msg: String(e.kind || '') + '：' + String(e.msg || ''), ref: '' }); }
   for (const s of db.sysErr || []) { const w = String(s.where || ''); add({ t: Number(s.at) || 0, cat: /WMAS|MES/i.test(w) ? '登录' : '系统', sev: '严重', src: 'syserr', who: '', obj: w, msg: String(s.msg || ''), ref: s.id || '', detail: { stack: s.stack || '', extra: s.extra || '' } }); }
   for (const b of db.errLogs || []) for (const i of b.items || []) { add({ t: Date.parse(i.t) || Number(b.at) || 0, cat: '应用', sev: '警告', src: 'app', who: String(i.u || b.by || ''), obj: String(b.dev || ''), msg: (String(i.e || '') + ' ' + String(i.d || '')).trim(), ref: b.id || '', detail: { dev: b.dev || '', app: b.app || '' } }); }
-  for (const op of opsLoadDays(Math.min(days, 7))) { const cs = _exOpsClass(op.act); if (!cs) continue; add({ t: Number(op.t) || 0, cat: cs[0], sev: cs[1], src: 'ops', who: String(op.by || ''), obj: String(op.obj || ''), msg: String(op.act || '') + '：' + String(op.det || ''), ref: '' }); }
+  for (const op of opsLoadDays(Math.min(days, 7))) { const cs = _exOpsClass(op.act, op.det); if (!cs) continue; add({ t: Number(op.t) || 0, cat: cs[0], sev: cs[1], src: 'ops', who: String(op.by || ''), obj: String(op.obj || ''), msg: String(op.act || '') + '：' + String(op.det || ''), ref: '' }); }
   for (const r of db.loginFails || []) add({ t: Number(r.t) || 0, cat: '登录', sev: '警告', src: 'login', who: String(r.username || ''), obj: String(r.ip || ''), msg: '登录失败：' + String(r.why || ''), ref: '' });
   for (const r of db.netFails || []) add({ t: Number(r.t) || 0, cat: '网络', sev: r.ok ? '提示' : '警告', src: 'net', who: '', obj: String(r.name || '') + '(' + String(r.ip || '') + ':' + String(r.port || '') + ')', msg: r.ok ? '探测恢复连通' : ('探测失败：' + String(r.err || '')), ref: String(r.id || ''), detail: { ms: Number(r.ms) || 0 } });
   for (const r of db.scanRejects || []) add({ t: Number(r.t) || 0, cat: '扫码', sev: '警告', src: 'scan', who: String(r.by || ''), obj: String(r.code || ''), msg: '登记拒回：' + String(r.why || ''), ref: String(r.to || '') });

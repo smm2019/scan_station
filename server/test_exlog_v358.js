@@ -75,6 +75,8 @@ const opsDayKey = (t) => { const d = new Date(t); return d.getFullYear() + '-' +
       { t: now - 90000, act: '库存自检-断链', obj: 'EXL358', by: '系统', det: 'EXL358 测试巡检' },
       { t: now - 80000, act: '流水自动裁决', obj: 'EXL358', by: '系统', det: 'EXL358 测试裁决' },
       { t: now - 70000, act: '普通操作', obj: 'EXL358', by: '测试员', det: 'EXL358 非白名单不得入日志' },
+      { t: now - 65000, act: '重复有效流水', obj: 'EXL358D0', by: '-', det: '1 个标签存在多条未作废采集流水（其中同排/列格位互斥 0 个需人工裁决）：EXL358D0×2' }, // ㊸v358b 挪位瞬态→提示
+      { t: now - 64000, act: '重复有效流水', obj: 'EXL358D2', by: '-', det: '1 个标签存在多条未作废采集流水（其中同排/列格位互斥 2 个需人工裁决）：EXL358D2×2（A排 1F/2F）' }, // ㊸v358b 真互斥→警告
     ];
     fs.writeFileSync(path.join(TMP, 'ops', 'ops-' + opsDayKey(now) + '.jsonl'), opsLines.map(o => JSON.stringify(o)).join('\n') + '\n');
     // ===== 对账夹具：两份历史日快照（now-2d / now-1d，同世代章）=====
@@ -144,6 +146,7 @@ const opsDayKey = (t) => { const d = new Date(t); return d.getFullYear() + '-' +
     { T('E3 sysErr→系统·严重；errLogs→应用·警告；recon→扫码·严重', all.rows.some(r => r.src === 'syserr' && r.cat === '系统' && r.sev === '严重') && all.rows.some(r => r.src === 'app' && r.cat === '应用' && r.sev === '警告') && all.rows.some(r => r.src === 'recon' && r.cat === '扫码' && r.sev === '严重'), ''); }
     { T('E4 ops 白名单入日志、非白名单不入', all.rows.some(r => r.src === 'ops' && /库存自检-断链/.test(r.msg)) && all.rows.some(r => r.src === 'ops' && r.sev === '提示' && /流水自动裁决/.test(r.msg)) && !all.rows.some(r => /非白名单不得入日志/.test(r.msg)), ''); }
     { T('E5 login/scan 行归类正确', all.rows.some(r => r.src === 'login' && r.cat === '登录' && r.sev === '警告' && /密码错误/.test(r.msg)) && all.rows.some(r => r.src === 'scan' && r.cat === '扫码' && r.obj === 'EXL358B'), ''); }
+    { T('E4b 重复有效流水分级：0互斥→提示、互斥>0→警告（v358b）', all.rows.some(r => r.src === 'ops' && r.obj === 'EXL358D0' && r.cat === '扫码' && r.sev === '提示') && all.rows.some(r => r.src === 'ops' && r.obj === 'EXL358D2' && r.cat === '扫码' && r.sev === '警告'), ''); }
     { T('E6 cats/sevs 八类三级键齐全且与全量行计数一致', CATS.every(c => c in all.cats) && SEVS.every(s => s in all.sevs) && Object.values(all.cats).reduce((a, b) => a + b, 0) === all.total && Object.values(all.sevs).reduce((a, b) => a + b, 0) === all.total, 'total=' + all.total); }
     { const r = await req('GET', '/api/admin/exlog?days=90&cat=' + encodeURIComponent('登录') + '&size=200', toks.admin); T('E7 cat=登录 过滤只余登录行', r.ok === true && r.rows.length > 0 && r.rows.every(x => x.cat === '登录') && r.total === r.cats['登录'], 'rows=' + r.rows.length); }
     { const r = await req('GET', '/api/admin/exlog?days=90&sev=' + encodeURIComponent('严重') + '&size=200', toks.admin); T('E8 sev=严重 过滤只余严重行', r.ok === true && r.rows.length > 0 && r.rows.every(x => x.sev === '严重'), 'rows=' + r.rows.length); }
