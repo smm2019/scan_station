@@ -276,23 +276,32 @@ async function newReqDlg(prefill){ // ㉖v148 prefill=再来一单（零件号�
 async function nTplPreload(){try{const j=await api('/api/req-templates');window._nTpls=(j&&j.ok)?(j.list||[]):[];}catch(_){window._nTpls=[]}
  const s=document.getElementById('ntpl_sel');if(!s)return;
  s.innerHTML='<option value="">载入模板…</option>'+window._nTpls.map(t=>`<option value="${t.id}">${_esc(t.name)}（${(t.items||[]).length}行${t.shared?'·共享':''}${t.byName?'·'+_esc(t.byName):''}）</option>`).join('');}
-function nTplLoad(){const s=document.getElementById('ntpl_sel');const t=(window._nTpls||[]).find(x=>x.id===s.value);
+async function nTplLoad(){const s=document.getElementById('ntpl_sel');const t=(window._nTpls||[]).find(x=>x.id===s.value);
  if(!t){T('请先选择一个模板');return}
- const st=_nTplLoadOne(t);
- T(`已叠加载入「${t.name}」${st.added} 行${st.skip?'（'+st.skip+' 行已在清单，保留原行）':''}，可继续载入其他模板，填框数后提交`,1);}
+ try{await dictLoad()}catch(_){} // ㊷v362 载入前先拉字典（60s缓存，通常零开销）：判在架要用
+ const byPn={};for(const d of (window._dictCache||[]))byPn[String(d.pn).toUpperCase()]=d;
+ const st=_nTplLoadOne(t,byPn); // ㊷v362 对齐PDA _forkTpl：零在架行不挂清单，分流 miss/recv 弹缺料面板
+ T(`已叠加载入「${t.name}」${st.added} 行${st.skip?'（'+st.skip+' 行已在清单，保留原行）':''}${st.miss.length?'，'+st.miss.length+' 行全厂无在架未载入（见缺料面板）':''}，可继续载入其他模板，填框数后提交`,1);
+ const src='模板「'+t.name+'」';
+ _tplShortCore(st.miss,st.recv,{byPn,src,title:'🧯 缺料汇总 · '+src,float:true,allOk:'✅ '+src+'全部物料二楼有在架，无需缺料分享'});}
 // ㉖v332 载入核心（v331 叠加式逻辑原样下沉，单载入/多选共用）：返回{added,skip}，toast 由调用方发
-function _nTplLoadOne(t){
+function _nTplLoadOne(t,byPn){ // ㊷v362 byPn=字典索引（调用方必传）：零在架行不再挂清单，分流 miss/recv 由调用方弹缺料面板（对齐 PDA _tplLoadCore）
  const box=document.getElementById('nitems');
  // ㉖v331 叠加式载入（用户实锤：A模板选1料+B模板选1料+C模板选2料要同单）：旧版 box.innerHTML='' 覆盖式，
  // 载入第二个模板把第一个已填行全清掉。现对齐 PDA _forkTpl：已有零件号（含已填框数）一律保留，
  // 空行先复用再追加；同零件重复载入跳过不覆盖手填数。v300 按需填框语义不变。
+ // ㊷v362 用户拍板（5268假件数案根治）：网页对齐 PDA——全厂零在架行不挂清单只进缺料面板，
+ // 从源头堵死"零在架行填框→框数当件数"入单路；仅一楼有料=照常挂行+催转入提示（PDA pr!=null 同口径）。
  const have={};box.querySelectorAll('.nrow').forEach(r=>{const v=(r.querySelector('.npn').value||'').trim().toUpperCase();if(v)have[v]=1;});
- let added=0,skip=0;
+ let added=0,skip=0;const miss=[],recv=[];
  (t.items||[]).forEach(it=>{const pn=String(it.partNo||'').trim().toUpperCase();
+  const qb=Number(it.qty)||0;
+  const d=(byPn||{})[pn]||{};
+  if(pn&&!(Number(d.boxes)>0)){miss.push({partNo:pn,itemName:it.itemName||d.nm||'',qty:qb});if(pn)have[pn]=1;return} // ㊷v362 零在架（含字典无档）→缺料面板，不挂行
   if(pn&&have[pn]){skip++;return}
+  if(pn&&(Number(d.recvBoxes)||0)>=Number(d.boxes))recv.push({partNo:pn,itemName:it.itemName||d.nm||'',qty:qb,recvBoxes:Number(d.recvBoxes)||0}); // 仅一楼有料：挂行+催转入（与多选/tplShort 同口径）
   let r=[...box.querySelectorAll('.nrow')].find(x=>!(x.querySelector('.npn').value||'').trim()); // 优先复用空行（弹窗默认两空行）
   if(!r){box.insertAdjacentHTML('beforeend',window._nrowTpl());r=box.lastElementChild;}
-  const qb=Number(it.qty)||0;
   r.querySelector('.npn').value=it.partNo||'';r.querySelector('.nnm').value=it.itemName||'';
   // ㉖v300 模板载入改"按需填框"（用户拍板）：框数留空（旧版自动填模板量并默认提交全量），
   // 框数框占位符+下方灰字提示"模板建议N框"，物料员要哪个填哪个，没填的行提交时自动剔除
@@ -302,7 +311,7 @@ function _nTplLoadOne(t){
  }); // ㉖v300b forEach 收尾（第二次编辑曾误吞此收尾=与登录事故同类错，语法闸当场拦下）
  if(!box.querySelectorAll('.nrow').length){box.insertAdjacentHTML('beforeend',window._nrowTpl());box.insertAdjacentHTML('beforeend',window._nrowTpl());} // 空模板兜底两空行（叠加式下不再清场）
  api('/api/req-templates/'+t.id+'/use',{method:'POST'}).catch(()=>{}); // 使用计数（与 PDA 载入同口径）
- return{added,skip};}
+ return{added,skip,miss,recv};}
 // ===== ㉖v332 网页多选载入（对齐 PDA _showTplSheet）：浮层勾选多模板→一次载入叠加→缺料跨模板去重只弹一次汇总 =====
 function nTplMultiDlg(){const L=window._nTpls||[];
  if(!L.length){T('还没有模板，先在 PDA 或本页「存为模板」创建');return}
@@ -317,14 +326,11 @@ async function nTplMultiGo(){
  const byPn={};for(const d of (window._dictCache||[]))byPn[String(d.pn).toUpperCase()]=d;
  const seen={},miss=[],recvOnly=[],names=[];let added=0,skip=0,hit=0;
  for(const id of ids){const t=(window._nTpls||[]).find(x=>x.id===id);if(!t)continue;hit++;names.push(t.name);
-  const st=_nTplLoadOne(t);added+=st.added;skip+=st.skip;
-  // 缺料口径与 tplShort 完全一致（全厂0在架=缺料；仅一楼有料=催转入），跨模板按零件号去重只报一次
-  for(const i of (t.items||[])){const pn=String(i.partNo||'').trim().toUpperCase();if(!pn||seen[pn])continue;seen[pn]=1;
-   const d=byPn[pn]||{};
-   if(!(d.boxes>0))miss.push({partNo:pn,itemName:i.itemName||d.nm||'',qty:Number(i.qty)||0});
-   else if((d.recvBoxes||0)>=d.boxes)recvOnly.push({partNo:pn,itemName:i.itemName||'',qty:Number(i.qty)||0,recvBoxes:d.recvBoxes});}}
+  const st=_nTplLoadOne(t,byPn);added+=st.added;skip+=st.skip; // ㊷v362 零在架行由核心分流不挂清单（对齐PDA），跨模板去重后并入汇总
+  for(const m of st.miss){if(seen[m.partNo])continue;seen[m.partNo]=1;miss.push(m)}
+  for(const r of st.recv){if(seen[r.partNo])continue;seen[r.partNo]=1;recvOnly.push(r)}}
  if(!hit){T('所选模板已刷新，请重新打开多选');return}
- T(`已叠加一次载入 ${hit} 个模板（${names.join('、')}）共 ${added} 行${skip?'（'+skip+' 行已在清单，保留原行）':''}，填框数后提交`,1);
+ T(`已叠加一次载入 ${hit} 个模板（${names.join('、')}）共 ${added} 行${skip?'（'+skip+' 行已在清单，保留原行）':''}${miss.length?'，'+miss.length+' 行全厂无在架未载入（见缺料面板）':''}，填框数后提交`,1);
  const src='模板「'+names.join('、')+'」';
  _tplShortCore(miss,recvOnly,{byPn,src,title:'🧯 缺料汇总 · '+src,float:true,allOk:'✅ '+src+'全部物料二楼有在架，无需缺料分享'});}
 async function nTplSave(){const items=[];

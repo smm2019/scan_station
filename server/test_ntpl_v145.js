@@ -92,7 +92,10 @@ function mkDoc(rows, box, selVal, sharedChecked) {
       await vm.runInContext('__save()', ctx);
       chk('B3 无有效行拒绝提交（不发请求）', [apiLog.length, tLog.length > 0 && /没有有效行/.test(tLog[0])], [0, true]);
       // ===== C组 nTplLoad 填充逻辑（vm 沙箱） =====
+      // ㊷v362 语义变更（用户拍板对齐PDA）：全厂零在架行不挂清单只进缺料面板；仅一楼有料照常挂行+催转入。
+      // C1-C4 字典给 P1/P2/P3 全有二楼在架 → 挂行行为与旧断言一致；新增 C6 专测零在架剔除。
       tLog = []; apiLog = [];
+      ctx.window._dictCache = [{ pn: 'P1', nm: '件一', boxes: 5, recvBoxes: 0, perBoxQty: 10 }, { pn: 'P2', nm: '件二', boxes: 2, recvBoxes: 0, perBoxQty: 10 }, { pn: 'P3', nm: '件三', boxes: 3, recvBoxes: 0, perBoxQty: 10 }];
       ctx.window._nTpls = [{ id: 'rt_9', name: '日常料', items: [{ partNo: 'P1', itemName: '件一', qty: 4 }, { partNo: 'P2', itemName: '件二', qty: 1 }], shared: true }];
       selVal = 'rt_9'; box = mkBox();
       await vm.runInContext('__load()', ctx);
@@ -117,6 +120,7 @@ function mkDoc(rows, box, selVal, sharedChecked) {
       chkT('C4b 提示含叠加与保留语义', tLog.some((m) => /叠加/.test(m) && /保留原行/.test(m)), tLog.join('|').slice(0, 120));
       chk('C4c 两次载入各上报 use', apiLog.filter((a) => /\/use$/.test(a[0])).map((a) => a[0]), ['/api/req-templates/rt_a/use', '/api/req-templates/rt_b/use']);
       // ===== C5 ㉖v332 多选一次载入：跨模板叠加+零件去重+缺料汇总只弹一次（float 浮层不灭填单现场） =====
+      // ㊷v362 P2 零在架不再挂清单（对齐PDA），只进缺料面板；P3 全在一楼=照常挂行+催转入
       tLog = []; apiLog = []; shortCalls = []; closed = 0;
       ctx.window._dictCache = [{ pn: 'P1', nm: '件一', boxes: 5, recvBoxes: 0, perBoxQty: 10 }, { pn: 'P2', nm: '件二', boxes: 0, recvBoxes: 0, perBoxQty: 10 }, { pn: 'P3', nm: '件三', boxes: 3, recvBoxes: 3, perBoxQty: 10 }];
       ctx.window._nTpls = [
@@ -126,10 +130,19 @@ function mkDoc(rows, box, selVal, sharedChecked) {
       chkRows = [{ dataset: { id: 'rt_a' } }, { dataset: { id: 'rt_b' } }];
       box = mkBox();
       await vm.runInContext('__multi()', ctx);
-      chk('C5a 一次载入两模板：P1/P2/P3 各一行、P2 跨模板去重不重复', [box._rows.length, box._rows.map((r) => r.querySelector('.npn').value)], [3, ['P1', 'P2', 'P3']]);
+      chk('C5a 一次载入两模板：P1/P3 挂行、P2 零在架剔除不挂（㊷v362 对齐PDA）', [box._rows.length, box._rows.map((r) => r.querySelector('.npn').value)], [2, ['P1', 'P3']]);
       chkT('C5b 缺料汇总只弹一次：P2 缺料、P3 仅一楼催转入、float 浮层', shortCalls.length === 1 && JSON.stringify(shortCalls[0].miss) === '["P2"]' && JSON.stringify(shortCalls[0].recv) === '["P3"]' && shortCalls[0].float === true, JSON.stringify(shortCalls).slice(0, 160));
-      chkT('C5c 汇总 toast 含叠加语义、先关浮层再载入', tLog.some((m) => /叠加/.test(m) && /一次载入 2 个模板/.test(m)) && closed === 1, tLog.join('|').slice(0, 120));
+      chkT('C5c 汇总 toast 含叠加语义与未载入行数、先关浮层再载入', tLog.some((m) => /叠加/.test(m) && /一次载入 2 个模板/.test(m) && /1 行全厂无在架未载入/.test(m)) && closed === 1, tLog.join('|').slice(0, 160));
       chk('C5d 每模板各上报一次 use', apiLog.filter((a) => /\/use$/.test(a[0])).map((a) => a[0]), ['/api/req-templates/rt_a/use', '/api/req-templates/rt_b/use']);
+      // ===== C6 ㊷v362 单载入同口径（5268假件数案根治）：零在架行不挂清单、缺料面板照弹、字典无档也剔 =====
+      tLog = []; apiLog = []; shortCalls = [];
+      ctx.window._dictCache = [{ pn: 'P1', nm: '件一', boxes: 5, recvBoxes: 0, perBoxQty: 10 }, { pn: 'P2', nm: '件二', boxes: 0, recvBoxes: 0, perBoxQty: 10 }];
+      ctx.window._nTpls = [{ id: 'rt_z', name: '含缺料模板', items: [{ partNo: 'P1', itemName: '件一', qty: 4 }, { partNo: 'P2', itemName: '件二', qty: 1 }, { partNo: 'P9', itemName: '无档件', qty: 2 }] }];
+      selVal = 'rt_z'; box = mkBox();
+      await vm.runInContext('__load()', ctx);
+      chk('C6a 单载入：有货P1挂行、零在架P2与字典无档P9不挂', [box._rows.length, box._rows.map((r) => r.querySelector('.npn').value)], [1, ['P1']]);
+      chkT('C6b 单载入也弹缺料面板（float）：P2/P9 进 miss', shortCalls.length === 1 && JSON.stringify(shortCalls[0].miss) === '["P2","P9"]' && shortCalls[0].float === true, JSON.stringify(shortCalls).slice(0, 160));
+      chkT('C6c toast 注明未载入行数引导缺料面板', tLog.some((m) => /2 行全厂无在架未载入/.test(m)), tLog.join('|').slice(0, 160));
     }
     // ===== D组 弹窗接线锚点 =====
     chkT('D1 工具条四件在位（下拉/载入/存为/共享）', html.includes('id="ntpl_sel"') && html.includes('onclick="nTplLoad()"') && html.includes('onclick="nTplSave()"') && html.includes('id="ntpl_sh"'), '');
